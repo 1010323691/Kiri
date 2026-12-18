@@ -716,6 +716,8 @@ fn action(ui: &Library, key: &str) -> Result<()> {
         rfd::FileDialog::new()
             .set_file_name(ui.get_title_text().as_str())
             .save_file()
+            .map(save_as::Target::selected)
+            .transpose()?
     } else {
         None
     };
@@ -734,7 +736,12 @@ fn action(ui: &Library, key: &str) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn asset_action(id: Uuid, op: String, destination: Option<PathBuf>, input: String) {
+pub(super) fn asset_action(
+    id: Uuid,
+    op: String,
+    destination: Option<save_as::Target>,
+    input: String,
+) {
     send(move |ctx| {
         let lib = ctx.library_mut()?;
         let a = lib.asset_by_id(&id).context("素材不存在")?.clone();
@@ -759,13 +766,8 @@ pub(super) fn asset_action(id: Uuid, op: String, destination: Option<PathBuf>, i
             "delete" if a.trashed_at.is_some() => lib.permanently_delete(&id)?,
             "save-as" => {
                 if let Some(dest) = destination {
-                    let mut temp =
-                        tempfile::NamedTempFile::new_in(dest.parent().context("无效目标路径")?)?;
-                    std::io::copy(
-                        &mut std::fs::File::open(lib.readable_asset_url(&a)?)?,
-                        temp.as_file_mut(),
-                    )?;
-                    temp.persist_noclobber(dest)?;
+                    let source = std::fs::File::open(lib.readable_asset_url(&a)?)?;
+                    dest.write(ctx.root(), source)?;
                 }
                 return Ok(());
             }

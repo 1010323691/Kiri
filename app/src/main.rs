@@ -14,6 +14,7 @@ mod pin;
 mod recognition;
 #[path = "../../render/mod.rs"]
 mod render;
+mod save_as;
 mod session;
 mod settings;
 #[cfg(windows)]

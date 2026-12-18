@@ -287,7 +287,7 @@ fn show(mut sheet: Sheet) -> Result<()> {
                 else {
                     return;
                 };
-                Some(path)
+                Some(save_as::Target::selected(path))
             } else {
                 None
             };
@@ -321,10 +321,17 @@ fn show(mut sheet: Sheet) -> Result<()> {
                         }));
                     }
                     if let Some(path) = dest {
-                        let mut tmp =
-                            tempfile::NamedTempFile::new_in(path.parent().context("路径无效")?)?;
-                        std::io::Write::write_all(&mut tmp, &png)?;
-                        tmp.persist_noclobber(path)?;
+                        let target = path?;
+                        // Serialize the final write with library migration. Only this
+                        // background render worker waits, never the UI thread.
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        queue
+                            .try_send(Output::Library(Box::new(move |ctx| {
+                                let _ = tx.send(target.write(ctx.root(), png.as_slice()));
+                                Ok(())
+                            })))
+                            .map_err(|_| anyhow::anyhow!("正在处理上一项操作，请重试"))?;
+                        rx.recv()??;
                         return Ok(None);
                     }
                     let (width, height, codes) =
