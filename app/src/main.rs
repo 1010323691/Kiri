@@ -8,6 +8,7 @@ mod library;
 mod movie;
 mod photo;
 mod pin;
+mod recognition;
 #[path = "../../render/mod.rs"]
 mod render;
 mod session;
@@ -72,31 +73,23 @@ fn desktop<R>(f: impl FnOnce(&mut Desktop) -> R) -> R {
 fn receive(ui: &Overlay, reply: Reply) {
     match reply {
         Reply::Text(id, result) => {
-            let copied = desktop(|d| {
+            let ready = desktop(|d| {
                 if !d.sessions.accepts(id) {
-                    return false;
+                    return None;
                 }
-                let Some(a) = d.active.as_mut() else {
-                    return false;
-                };
-                a.scan = None;
+                d.active.as_mut()?.scan = None;
                 match result {
-                    Ok(text) if !text.trim().is_empty() => {
-                        if d.jobs.output.try_send(Output::Text(text)).is_ok() {
-                            return true;
-                        }
-                        ui.set_status("剪贴板忙，请重试".into());
-                    }
+                    Ok(r) if !r.empty() => return Some(r),
                     Ok(_) => ui.set_status("未识别到内容".into()),
-                    Err(e) => {
-                        eprintln!("Local scan failed: {e}");
-                        ui.set_status("本地识别失败".into());
-                    }
+                    Err(_) => ui.set_status("本地识别失败，请检查模型或选区".into()),
                 }
-                false
+                None
             });
-            if copied {
+            if let Some(report) = ready {
                 close(ui);
+                if let Err(e) = recognition::show(report, Some(ui.as_weak())) {
+                    library::error(e.to_string());
+                }
             }
         }
         Reply::Frame(id, result) => {
@@ -597,6 +590,8 @@ fn action(ui: &Overlay, key: &str) {
                             rect,
                             frame: data.clone(),
                             qr: key == "qr",
+                            marks: a.marks.clone(),
+                            scale: ui.window().scale_factor(),
                         };
                         if d.jobs.scan.try_send(request).is_ok() {
                             a.scan = Some(cancelled);

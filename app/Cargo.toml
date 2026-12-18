@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 moxcms="0.8.1"
+webbrowser="1.2"
 notify="8.2"
 log="0.4"
 thiserror="2"

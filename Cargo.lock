@@ -3007,6 +3007,7 @@ dependencies = [
  "tray-icon",
  "url",
  "uuid",
+ "webbrowser",
  "windows",
  "windows-capture",
  "windows-future",

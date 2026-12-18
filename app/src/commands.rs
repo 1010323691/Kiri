@@ -15,6 +15,7 @@ pub enum Command {
     Capture,
     Record,
     Ocr,
+    Qr,
     Toggle,
     Stop,
     FinishScroll,
@@ -53,6 +54,7 @@ pub fn clear() {
 pub fn selected(ui: &Overlay) {
     match NEXT.take() {
         Some(Record) => ui.invoke_action("record".into()),
+        Some(Qr) => ui.invoke_action("qr".into()),
         Some(Ocr) => ui.invoke_action("ocr".into()),
         _ => {}
     }
@@ -60,7 +62,7 @@ pub fn selected(ui: &Overlay) {
 pub fn run(ui: &Overlay, cmd: Command) {
     match cmd {
         Library => library::open(ui),
-        Capture | Record | Ocr => {
+        Capture | Record | Ocr | Qr => {
             if session::active() || desktop(|d| d.loading || d.active.is_some()) {
                 return;
             }

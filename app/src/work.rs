@@ -79,7 +79,7 @@ pub enum Output {
     Text(String),
 }
 pub enum Reply {
-    Text(Ticket, anyhow::Result<String>),
+    Text(Ticket, anyhow::Result<recognition::Report>),
     Frame(Ticket, anyhow::Result<Frozen>),
     #[cfg(target_os = "macos")]
     Pixels(Ticket, Arc<RgbaImage>),
@@ -90,22 +90,27 @@ pub struct Scan {
     pub frame: Arc<RgbaImage>,
     pub rect: PxRect,
     pub qr: bool,
+    pub marks: Vec<Mark>,
+    pub scale: f32,
 }
 impl Scan {
-    fn execute(&self) -> anyhow::Result<String> {
+    fn execute(&self) -> anyhow::Result<recognition::Report> {
         let r = self.rect;
-        let crop = image::imageops::crop_imm(&*self.frame, r.x as _, r.y as _, r.w as _, r.h as _)
-            .to_image();
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        crop.write_to(&mut bytes, image::ImageFormat::Png)?;
+        let crop = render::Export::crop(&self.frame, r, &self.marks, self.scale)?.rendered;
+        let png = render::png(&crop)?;
+        let mut result = recognition::Report {
+            png,
+            width: r.w as _,
+            height: r.h as _,
+            qr: self.qr,
+            text: String::new(),
+            codes: vec![],
+        };
         if self.qr {
-            let (_, _, codes) =
-                kiri_core::qr::decode(bytes.get_ref()).map_err(anyhow::Error::msg)?;
-            return Ok(codes
-                .into_iter()
-                .filter_map(|c| c.text)
-                .collect::<Vec<_>>()
-                .join("\n"));
+            result.codes = kiri_core::qr::decode(&result.png)
+                .map_err(anyhow::Error::msg)?
+                .2;
+            return Ok(result);
         }
         #[cfg(target_os = "macos")]
         let models = std::env::current_exe()?
@@ -116,7 +121,8 @@ impl Scan {
             .join("Resources/models");
         #[cfg(not(target_os = "macos"))]
         let models = std::env::current_exe()?.with_file_name("models");
-        kiri_core::recognize_local(&models, bytes.get_ref(), &self.cancelled)
+        result.text = kiri_core::recognize_local(&models, &result.png, &self.cancelled)?;
+        Ok(result)
     }
 }
 pub struct Workers {

@@ -197,6 +197,7 @@ fn reload(ui: &Library) {
     });
 }
 fn describe(ui: &Library, a: &CaptureAsset) {
+    ui.set_recognized(a.ocr_text.is_some() || a.qr_text.is_some());
     ui.set_title_text(title(a).into());
     ui.set_note(
         a.ocr_text
@@ -357,6 +358,25 @@ fn startup(ui: &Library, change: Option<bool>) -> Result<()> {
 }
 fn action(ui: &Library, key: &str) -> Result<()> {
     match key {
+        "history" => {
+            let id = Uuid::parse_str(&ui.get_uid())?;
+            send(move |ctx| {
+                let a = ctx.library()?.asset_by_id(&id).context("素材不存在")?;
+                let qr = a.qr_text.is_some();
+                let text = a
+                    .qr_text
+                    .clone()
+                    .or_else(|| a.ocr_text.clone())
+                    .context("未找到历史")?;
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Err(e) = recognition::history(text, qr) {
+                        error(e.to_string());
+                    }
+                });
+                Ok(())
+            });
+            return Ok(());
+        }
         "photo" => {
             photo::open(Uuid::parse_str(&ui.get_uid())?);
             return Ok(());
