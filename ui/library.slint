@@ -47,6 +47,9 @@ export component Library inherits Window {
     in property<bool> native-effects;
     in-out property<int> preset;
     in-out property<int> fx-tool;
+    in-out property<string> fx-text;
+    in property<[string]> layer-names;
+    in-out property<int> layer-index;
     in-out property<float> fx-x:0.25;
     in-out property<float> fx-y:0.25;
     in-out property<float> fx-w:0.5;
@@ -116,7 +119,7 @@ export component Library inherits Window {
                             width:min(parent.width,parent.height*root.aspect);height:self.width/root.aspect;
                             mouse-cursor:crosshair;
                             pointer-event(e)=>{
-                                if e.kind==PointerEventKind.up && e.button==PointerEventButton.left && root.fx-tool<5{
+                                if e.kind==PointerEventKind.up && e.button==PointerEventButton.left && (root.fx-tool<5 || root.fx-tool>=7){
                                     root.fx-x=clamp(min(self.pressed-x,self.mouse-x)/self.width,0,1);
                                     root.fx-y=clamp(min(self.pressed-y,self.mouse-y)/self.height,0,1);
                                     root.fx-w=clamp(max(self.pressed-x,self.mouse-x)/self.width,0,1) - root.fx-x;
@@ -130,10 +133,14 @@ export component Library inherits Window {
                     if root.note!="":Text {text:root.note;overflow:elide;color:#47607e;height:24px;}
                     if root.movie && root.can-video && root.section!=6:VerticalLayout {spacing:7px;
                         if root.native-effects:HorizontalLayout {height:32px;spacing:6px;
-                            ComboBox {width:125px;model:["隐私遮挡","模糊","马赛克","局部放大","聚光","背景","淡入淡出"];current-index<=>root.fx-tool;}
-                            Text {text:root.fx-tool<5?"在画面中拖出效果区域，应用于当前片段":"应用于当前片段";horizontal-stretch:1;vertical-alignment:center;font-size:12px;color:#455e7a;overflow:elide;}
-                            if root.fx-tool>=5:Tool {label:"添加";pressed=>{root.action("apply-effect");}}
-                            Tool {label:"移除末项";pressed=>{root.action("remove-effect");}}
+                            ComboBox {width:125px;model:["隐私遮挡","模糊","马赛克","局部放大","聚光","背景","淡入淡出","矩形","箭头","文字","PNG 贴图"];current-index<=>root.fx-tool;}
+                            if root.fx-tool==9:LineEdit {text<=>root.fx-text;placeholder-text:"输入文字后拖出区域";horizontal-stretch:1;}
+                            if root.fx-tool!=9:Text {text:root.fx-tool<5 || root.fx-tool>=7?"在画面中拖出效果区域，应用于当前片段":"应用于当前片段";horizontal-stretch:1;vertical-alignment:center;font-size:12px;color:#455e7a;overflow:elide;}
+                            if root.fx-tool==5 || root.fx-tool==6:Tool {label:"添加";pressed=>{root.action("apply-effect");}}
+                        }
+                        if root.native-effects && root.layer-names.length>0:HorizontalLayout {height:32px;spacing:4px;
+                            ComboBox {horizontal-stretch:1;model:root.layer-names;current-index<=>root.layer-index;}
+                            for item in [{k:"layer-start",t:"设起点"},{k:"layer-end",t:"设终点"},{k:"layer-up",t:"上移"},{k:"layer-down",t:"下移"},{k:"layer-delete",t:"删除层"}]:Tool {label:item.t;pressed=>{root.action(item.k);}}
                         }
                         HorizontalLayout {spacing:6px;height:32px;
                             Tool {label:root.playing?"暂停":"播放";pressed=>{root.action("play");}}
@@ -241,6 +248,9 @@ export component Photo inherits Window {
     in property<string> info;
     in property<bool> busy;
     in property<bool> can-crop;
+    in property<[string]> old-names;
+    in-out property<int> old-index;
+    in-out property<string> replacement;
     in-out property<int> tool;
     in-out property<string> content;
     private property<float> zoom:1;
@@ -257,6 +267,12 @@ export component Photo inherits Window {
             Tool {label:"撤销";enabled:!root.busy;pressed=>{root.action("undo");}}
             Tool {label:"重做";enabled:!root.busy;pressed=>{root.action("redo");}}
             Tool {label:"保存";active:true;enabled:!root.busy;pressed=>{root.action("save");}}
+        }
+        if root.old-names.length>0:HorizontalLayout {height:32px;spacing:6px;
+            ComboBox {width:215px;model:root.old-names;current-index<=>root.old-index;}
+            LineEdit {text<=>root.replacement;placeholder-text:"替换图层文字";horizontal-stretch:1;}
+            Tool {label:"替换文字";enabled:!root.busy;pressed=>{root.action("rewrite-old");}}
+            Tool {label:"删除图层";enabled:!root.busy;pressed=>{root.action("remove-old");}}
         }
         if root.tool==6:LineEdit {text<=>root.content;placeholder-text:"输入文字，再拖出文字区域";}
         stage:=Rectangle {background:#172334;clip:true;vertical-stretch:1;

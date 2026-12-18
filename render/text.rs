@@ -4,6 +4,15 @@ use image::Pixel;
 use std::sync::{Mutex, OnceLock};
 
 pub fn draw(frame: &mut RgbaImage, rect: PxRect, text: &str, size: f32) -> Result<()> {
+    draw_color(frame, rect, text, size, [237, 54, 75])
+}
+pub fn draw_color(
+    frame: &mut RgbaImage,
+    rect: PxRect,
+    text: &str,
+    size: f32,
+    [r, g, b]: [u8; 3],
+) -> Result<()> {
     static FONTS: OnceLock<Mutex<FontSystem>> = OnceLock::new();
     ensure!(
         rect.clamp_to(frame.width() as _, frame.height() as _) == rect && !rect.is_empty(),
@@ -21,7 +30,7 @@ pub fn draw(frame: &mut RgbaImage, rect: PxRect, text: &str, size: f32) -> Resul
     // Keep glyph pixels local to the current render, even after many size changes.
     layout.draw(
         &mut SwashCache::new(),
-        Color::rgb(237, 54, 75),
+        Color::rgb(r, g, b),
         |x, y, w, h, c| {
             for dy in y.max(0)..(y + h as i32).min(rect.h) {
                 for dx in x.max(0)..(x + w as i32).min(rect.w) {

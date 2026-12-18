@@ -98,9 +98,10 @@ pub fn open(
         playhead: 0.,
     });
     let editable = snap.state != VideoProjectState::Invalid
-        && project.edit.annotations.is_empty()
-        && project.edit.stickers.is_empty()
-        && (cfg!(target_os = "macos") || project.edit.effects.is_empty());
+        && (cfg!(target_os = "macos")
+            || (project.edit.effects.is_empty()
+                && project.edit.annotations.is_empty()
+                && project.edit.stickers.is_empty()));
     if !editable {
         ui.set_info("只读工程 · 原始视频含未支持的编辑数据，已停止预览和覆盖".into());
         ui.set_editing(false);
@@ -119,6 +120,9 @@ pub fn open(
     ui.set_aspect(a.pixel_width as f32 / a.pixel_height.max(1) as f32);
     ui.set_native_effects(cfg!(target_os = "macos"));
     ui.set_fx_tool(0);
+    ui.set_fx_text("".into());
+    ui.set_layer_index(0);
+    labels(ui, &project);
     ui.set_preset(match project.preset {
         VideoProjectPreset::Original => 0,
         VideoProjectPreset::Share => 1,
@@ -232,6 +236,37 @@ pub fn seek(ui: &Library, t: f32, exact: bool) {
     });
 }
 pub fn action(ui: &Library, key: &str) -> Result<()> {
+    if key == "apply-effect" && ui.get_fx_tool() == 10 {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("PNG", &["png"])
+            .pick_file()
+        else {
+            return Ok(());
+        };
+        let weak = ui.as_weak();
+        let id = ui.get_uid();
+        let position = ui.get_position();
+        let bounds = [ui.get_fx_x(), ui.get_fx_y(), ui.get_fx_w(), ui.get_fx_h()];
+        std::thread::spawn(move || {
+            let result = load_sticker(path);
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if ui.get_uid() != id
+                    || ui.get_fx_tool() != 10
+                    || ui.get_position() != position
+                    || bounds != [ui.get_fx_x(), ui.get_fx_y(), ui.get_fx_w(), ui.get_fx_h()]
+                {
+                    return;
+                }
+                if let Err(e) = result.and_then(|data| execute(&ui, "apply-effect", Some(data))) {
+                    ui.set_info(e.to_string().into());
+                }
+            });
+        });
+        return Ok(());
+    }
+    execute(ui, key, None)
+}
+fn execute(ui: &Library, key: &str, sticker: Option<String>) -> Result<()> {
     if key == "export" && ui.get_busy() {
         EXPORT.with_borrow(|ctrl| {
             if let Some((video, gif)) = ctrl {
@@ -331,7 +366,9 @@ pub fn action(ui: &Library, key: &str) -> Result<()> {
             return Ok(());
         }
         let old = e.timeline.clone();
-        if key == "apply-effect" {
+        if key.starts_with("layer-") || (key == "apply-effect" && ui.get_fx_tool() >= 7) {
+            e.timeline.layer_edit(ui, key, sticker)?;
+        } else if key == "apply-effect" {
             ensure!(cfg!(target_os = "macos"), "预览后端不支持此效果");
             let p = &e.timeline.project;
             let seg = &p.edit.segments[e.timeline.index()];
@@ -344,16 +381,22 @@ pub fn action(ui: &Library, key: &str) -> Result<()> {
         } else {
             e.timeline.change(key)?;
         }
-        if old.project.edit.effects != e.timeline.project.edit.effects {
+        if old.project.edit.effects != e.timeline.project.edit.effects
+            || old.project.edit.annotations != e.timeline.project.edit.annotations
+            || old.project.edit.stickers != e.timeline.project.edit.stickers
+        {
             if let Err(err) = attach(ui, &e.source, &e.timeline.project) {
                 e.timeline = old;
                 attach(ui, &e.source, &e.timeline.project)?;
                 return Err(err);
             }
+            labels(ui, &e.timeline.project);
             ui.set_info(
                 format!(
-                    "当前工程共 {} 个效果，作用时间按源片段保存",
-                    e.timeline.project.edit.effects.len()
+                    "当前工程共 {} 个效果，{} 个标注，{} 张贴图",
+                    e.timeline.project.edit.effects.len(),
+                    e.timeline.project.edit.annotations.len(),
+                    e.timeline.project.edit.stickers.len()
                 )
                 .into(),
             );
@@ -399,7 +442,7 @@ fn export(ui: &Library, e: &Editor, gif: bool) -> Result<()> {
                 &path,
                 &segments,
                 &effect_list(&project),
-                &[],
+                &overlay_list(&project)?,
                 preset,
                 &ctrl,
             )?;

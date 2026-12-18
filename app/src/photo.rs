@@ -13,6 +13,7 @@ struct Sheet {
     revision: String,
     source: Arc<image::RgbaImage>,
     old: Option<Arc<AnnotationDocument>>,
+    original: Option<Arc<Vec<u8>>>,
     full: PxRect,
     edits: Vec<Edit>,
     scale: f32,
@@ -21,6 +22,8 @@ struct Sheet {
 enum Edit {
     Crop(PxRect),
     Draw(Mark),
+    Remove(usize),
+    Rewrite(usize, String),
 }
 impl Sheet {
     fn load(lib: &AssetLibrary, id: Uuid) -> Result<Self> {
@@ -66,6 +69,7 @@ impl Sheet {
             id,
             revision: snap.revision_sha256,
             source: Arc::new(frame),
+            original: old.as_ref().map(|_| Arc::new(snap.source)),
             old: old.map(Arc::new),
             full,
             edits: vec![],
@@ -78,6 +82,16 @@ impl Sheet {
             _ => self.full,
         }
     }
+    fn remaining(&self) -> Vec<usize> {
+        (0..self.old.as_ref().map_or(0, |d| d.marks.len()))
+            .filter(|i| {
+                !self
+                    .edits
+                    .iter()
+                    .any(|e| matches!(e,Edit::Remove(n) if n==i))
+            })
+            .collect()
+    }
     fn render(&self) -> Result<render::Export> {
         let r = self.rect();
         let marks = self
@@ -88,12 +102,50 @@ impl Sheet {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        let mut out = render::Export::crop(&self.source, r, &marks, self.scale)?;
-        if let Some(old) = &self.old {
+        let mut document = self.old.as_deref().cloned();
+        let mut base = None;
+        if let Some(old) = document.as_mut() {
             ensure!(r == self.full, "已有标注，无法直接裁剪");
-            let mut merged = (**old).clone();
+            if self
+                .edits
+                .iter()
+                .any(|e| matches!(e, Edit::Remove(_) | Edit::Rewrite(..)))
+            {
+                let mut frame =
+                    image::load_from_memory(self.original.as_ref().context("没有原图")?)?
+                        .into_rgba8();
+                ensure!(
+                    frame.dimensions() == self.source.dimensions(),
+                    "原始图像尺寸不符"
+                );
+                for op in &self.edits {
+                    if let Edit::Rewrite(i, s) = op {
+                        use kiri_core::core::annotation::AnnotationMark::*;
+                        match old.marks.get_mut(*i) {
+                            Some(
+                                Text { text, .. } | Watermark { text, .. } | Callout { text, .. },
+                            ) => *text = s.clone(),
+                            _ => anyhow::bail!("所选图层没有文字"),
+                        }
+                    }
+                }
+                old.marks = self
+                    .remaining()
+                    .into_iter()
+                    .map(|i| old.marks[i].clone())
+                    .collect();
+                old.validate().map_err(anyhow::Error::msg)?;
+                for m in &old.marks {
+                    render::layer::composite(&mut frame, m)?;
+                }
+                base = Some(frame);
+            }
+        }
+        let mut out =
+            render::Export::crop(base.as_ref().unwrap_or(&self.source), r, &marks, self.scale)?;
+        if let Some(mut merged) = document {
             let mut used = std::collections::HashSet::new();
-            for m in &old.marks {
+            for m in &merged.marks {
                 used.insert(
                     serde_json::to_value(m)?["id"]
                         .as_f64()
@@ -192,6 +244,25 @@ fn show(mut sheet: Sheet) -> Result<()> {
         let sheet = CURRENT.with_borrow_mut(|slot| {
             let (_, m) = slot.as_mut()?;
             match key.as_str() {
+                "remove-old" | "rewrite-old" => {
+                    let i = *m.sheet.remaining().get(ui.get_old_index() as usize)?;
+                    let op = if key == "remove-old" {
+                        Edit::Remove(i)
+                    } else {
+                        use kiri_core::core::annotation::AnnotationMark::*;
+                        if !matches!(
+                            m.sheet.old.as_ref()?.marks[i],
+                            Text { .. } | Callout { .. } | Watermark { .. }
+                        ) || ui.get_replacement().trim().is_empty()
+                        {
+                            ui.set_info("请选择文字图层并输入替换内容".into());
+                            return None;
+                        }
+                        Edit::Rewrite(i, ui.get_replacement().to_string())
+                    };
+                    m.sheet.edits.push(op);
+                    m.redo.clear();
+                }
                 "undo" => m.redo.push(m.sheet.edits.pop()?),
                 "redo" => m.sheet.edits.push(m.redo.pop()?),
                 "save" if !m.sheet.edits.is_empty() => return Some(m.sheet.clone()),
@@ -284,6 +355,35 @@ fn dispatch(ui: &Photo, sheet: Sheet, save: bool) {
     let weak = ui.as_weak();
     ui.set_busy(true);
     ui.set_can_crop(sheet.old.is_none() && sheet.edits.is_empty());
+    if let Some(doc) = &sheet.old {
+        use kiri_core::core::annotation::AnnotationMark::*;
+        let labels = sheet
+            .remaining()
+            .into_iter()
+            .map(|i| {
+                let title = match &doc.marks[i] {
+                    Rectangle { .. } => "矩形",
+                    Line { .. } => "直线",
+                    Arrow { .. } => "箭头",
+                    Pen { .. } => "画笔",
+                    Mosaic { .. } => "遮挡",
+                    Text { text, .. } | Callout { text, .. } | Watermark { text, .. } => {
+                        text.as_str()
+                    }
+                };
+                slint::SharedString::from(format!(
+                    "{} · {}",
+                    i + 1,
+                    title.chars().take(18).collect::<String>()
+                ))
+            })
+            .collect::<Vec<_>>();
+        let idx = ui
+            .get_old_index()
+            .clamp(0, (labels.len() as i32 - 1).max(0));
+        ui.set_old_names(slint::ModelRc::new(slint::VecModel::from(labels)));
+        ui.set_old_index(idx);
+    }
     ui.set_info(
         if save {
             "正在保存…"
@@ -372,6 +472,24 @@ fn reopen_crop_append_preserve_original_and_reject_stale_save() -> Result<()> {
     let new = lib.load_editor_snapshot(&id)?;
     assert_eq!(new.source, old.source);
     assert_eq!(new.document.unwrap()["marks"].as_array().unwrap().len(), 2);
+    let mut sheet = Sheet::load(&lib, id)?;
+    sheet.edits.push(Edit::Remove(0));
+    let out = sheet.render()?;
+    assert_eq!(out.rendered.get_pixel(10, 10).0, [255; 4]);
+    assert_ne!(out.rendered.get_pixel(60, 60).0, [255; 4]);
+    sheet.save(&mut lib)?;
+    assert_eq!(lib.load_editor_snapshot(&id)?.source, old.source);
+    let mut sheet = Sheet::load(&lib, id)?;
+    sheet.edits.push(Edit::Remove(0));
+    sheet.save(&mut lib)?;
+    let cleared = lib.load_editor_snapshot(&id)?;
+    assert!(cleared.document.is_none());
+    assert!(
+        image::load_from_memory(&cleared.source)?
+            .into_rgba8()
+            .pixels()
+            .all(|p| p.0 == [255; 4])
+    );
     Ok(())
 }
 

@@ -153,20 +153,45 @@ static CIImage *KiriComposite(CIImage *image, double sourceTime, const KiriVideo
     return image;
 }
 
+static CIImage *KiriLayerImage(KiriVideoAnnotation annotation) {
+    NSData *data = [NSData dataWithBytes:annotation.pixels length:(size_t)annotation.pixelWidth * annotation.pixelHeight * 4];
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
+    CGColorSpaceRef colorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef cgImage = CGImageCreate(annotation.pixelWidth, annotation.pixelHeight, 8, 32,
+        annotation.pixelWidth * 4, colorSpace, kCGImageAlphaLast | kCGBitmapByteOrderDefault,
+        provider, NULL, false, kCGRenderingIntentDefault);
+    CIImage *image = cgImage ? [CIImage imageWithCGImage:cgImage] : nil;
+    if (cgImage) CGImageRelease(cgImage);
+    CGColorSpaceRelease(colorSpace);
+    CGDataProviderRelease(provider);
+    return image;
+}
+
 #ifdef KIRI_SLINT
 // The AVFoundation request block can outlive both the Rust call and its player.
 // Copy all inputs before the first request. No decoded frames enter Rust.
 AVVideoComposition *kiri_preview_composition(AVAsset *asset,const KiriVideoEffect *effects,
-                                             size_t count,const size_t *order) {
-    if (!asset || !count || count>128 || !effects || !order) return nil;
+                                             size_t count,const KiriVideoAnnotation *items,
+                                             size_t len,const size_t *order) {
+    if (!asset || !(count+len) || count>128 || len>128 || !effects || !items || !order) return nil;
+    NSMutableArray<CIImage *> *pictures = [NSMutableArray arrayWithCapacity:len];
+    NSMutableData *storage = [NSMutableData dataWithLength:len*sizeof(*items)];
+    KiriVideoAnnotation *descriptors = storage.mutableBytes;
+    for (size_t i=0; i<len; i++) {
+        CIImage *image = KiriLayerImage(items[i]);
+        if (!image) return nil;
+        [pictures addObject:image];
+        descriptors[i] = items[i];
+        descriptors[i].pixels = NULL;
+    }
     NSData *owned=[NSData dataWithBytes:effects length:count*sizeof(*effects)];
-    NSData *layers=[NSData dataWithBytes:order length:count*sizeof(*order)];
+    NSData *layers=[NSData dataWithBytes:order length:(count+len)*sizeof(*order)];
     CGColorSpaceRef space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CIContext *context=[CIContext contextWithOptions:@{kCIContextWorkingColorSpace:(__bridge id)space}];
     CGColorSpaceRelease(space);
     AVVideoComposition *filtered=[AVVideoComposition videoCompositionWithAsset:asset applyingCIFiltersWithHandler:^(AVAsynchronousCIImageFilteringRequest *request){
         CIImage *result=KiriComposite(request.sourceImage,CMTimeGetSeconds(request.compositionTime),
-            owned.bytes,count,NULL,0,@[],layers.bytes,count);
+            owned.bytes,count,storage.bytes,len,pictures,layers.bytes,count+len);
         [request finishWithImage:result context:context];
     }];
     AVMutableVideoComposition *composition=[filtered mutableCopy];
@@ -486,16 +511,7 @@ bool kiri_export_video(const char *source, const char *output, const KiriVideoSe
             for (size_t index = 0; index < annotationCount; index++) {
                 if (!KiriExportContinue(progress, progressContext, -1, error, capacity)) return false;
                 KiriVideoAnnotation annotation = annotations[index];
-                NSData *data = [NSData dataWithBytes:annotation.pixels length:(size_t)annotation.pixelWidth * annotation.pixelHeight * 4];
-                CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
-                CGColorSpaceRef colorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-                CGImageRef cgImage = CGImageCreate(annotation.pixelWidth, annotation.pixelHeight, 8, 32,
-                    annotation.pixelWidth * 4, colorSpace, kCGImageAlphaLast | kCGBitmapByteOrderDefault,
-                    provider, NULL, false, kCGRenderingIntentDefault);
-                CIImage *image = cgImage ? [CIImage imageWithCGImage:cgImage] : nil;
-                if (cgImage) CGImageRelease(cgImage);
-                CGColorSpaceRelease(colorSpace);
-                CGDataProviderRelease(provider);
+                CIImage *image = KiriLayerImage(annotation);
                 if (!image) { snprintf(error, capacity, "Could not prepare video annotation image."); return false; }
                 [annotationImages addObject:image];
             }

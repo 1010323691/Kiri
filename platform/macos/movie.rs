@@ -7,6 +7,8 @@ unsafe extern "C" {
         path: *const c_char,
         effects: *const VideoEffect,
         count: usize,
+        layers: *const c_void,
+        len: usize,
         order: *const usize,
     ) -> bool;
     pub(super) fn kiri_video_close();
@@ -17,25 +19,29 @@ unsafe extern "C" {
 }
 pub(super) fn attach(ui: &Library, source: &std::path::Path, project: &VideoProject) -> Result<()> {
     let effects = effect_list(project);
-    let order = kiri_desktop::effect_order(&effects);
+    let layers = overlay_list(project)?;
     let path = CString::new(source.as_os_str().as_encoded_bytes())?;
-    let opened = ui.window().with_winit_window(|w| {
-        let Ok(handle) = w.window_handle() else {
-            return false;
-        };
-        let RawWindowHandle::AppKit(h) = handle.as_raw() else {
-            return false;
-        };
-        unsafe {
-            kiri_video_open(
-                h.ns_view.as_ptr(),
-                path.as_ptr(),
-                effects.as_ptr(),
-                effects.len(),
-                order.as_ptr(),
-            )
-        }
-    });
+    let opened = kiri_desktop::with_preview_layers(&effects, &layers, |ptr, len, order| {
+        ui.window().with_winit_window(|w| {
+            let Ok(handle) = w.window_handle() else {
+                return false;
+            };
+            let RawWindowHandle::AppKit(h) = handle.as_raw() else {
+                return false;
+            };
+            unsafe {
+                kiri_video_open(
+                    h.ns_view.as_ptr(),
+                    path.as_ptr(),
+                    effects.as_ptr(),
+                    effects.len(),
+                    ptr,
+                    len,
+                    order.as_ptr(),
+                )
+            }
+        })
+    })?;
     ensure!(opened == Some(true), "无法打开 AVFoundation 预览");
     Ok(())
 }

@@ -49,6 +49,15 @@ pub mod startup;
 #[path = "../../platform/windows/mod.rs"]
 pub mod win;
 
-pub fn effect_order(effects: &[video_export::VideoEffect]) -> Vec<usize> {
-    video_export::composition_order(effects, &[])
+#[cfg(target_os = "macos")]
+pub fn with_preview_layers<T>(
+    effects: &[video_export::VideoEffect],
+    annotations: &[video_export::VideoAnnotation],
+    open: impl FnOnce(*const std::ffi::c_void, usize, &[usize]) -> T,
+) -> anyhow::Result<T> {
+    use video_export::*;
+    let pixels = prepare_annotations_controlled(annotations, &ExportControl::default())?;
+    let order = composition_order(effects, &pixels);
+    let descriptors = native_descriptors(&pixels);
+    Ok(open(descriptors.as_ptr().cast(), descriptors.len(), &order))
 }

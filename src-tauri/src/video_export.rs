@@ -345,6 +345,42 @@ pub struct VideoAnnotation {
     pub layer: i32,
 }
 
+#[cfg(target_os="macos")]
+#[repr(C)]
+pub(super) struct NativeAnnotation {
+    kind: VideoAnnotationKind,
+    start: f64,
+    end: f64,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    amount: f64,
+    pixels: *const u8,
+    pixel_width: u32,
+    pixel_height: u32,
+}
+#[cfg(target_os="macos")]
+pub(super) fn native_descriptors(annotations: &[PreparedVideoAnnotation]) -> Vec<NativeAnnotation> {
+    annotations
+    .iter()
+    .map(|annotation| NativeAnnotation {
+        kind: annotation.kind,
+        start: annotation.start,
+        end: annotation.end,
+        x: annotation.x,
+        y: annotation.y,
+        width: annotation.width,
+        height: annotation.height,
+        amount: annotation.amount,
+        pixels: annotation.image.as_raw().as_ptr(),
+        pixel_width: annotation.image.width(),
+        pixel_height: annotation.image.height(),
+    })
+    .collect()
+}
+
+
 pub(super) struct PreparedVideoAnnotation {
     pub start: f64,
     pub end: f64,
@@ -379,7 +415,7 @@ fn prepare_annotations(annotations: &[VideoAnnotation]) -> Result<Vec<PreparedVi
     prepare_annotations_controlled(annotations, &ExportControl::default())
 }
 
-fn prepare_annotations_controlled(annotations: &[VideoAnnotation], control: &ExportControl) -> Result<Vec<PreparedVideoAnnotation>> {
+pub(super) fn prepare_annotations_controlled(annotations: &[VideoAnnotation], control: &ExportControl) -> Result<Vec<PreparedVideoAnnotation>> {
     use base64::Engine;
     use image::ImageDecoder;
     if annotations.len() > 128 {
@@ -651,36 +687,7 @@ fn platform_export(
         ffi::{c_char, c_void, CStr, CString},
         os::unix::ffi::OsStrExt,
     };
-    #[repr(C)]
-    struct NativeAnnotation {
-        kind: VideoAnnotationKind,
-        start: f64,
-        end: f64,
-        x: f64,
-        y: f64,
-        width: f64,
-        height: f64,
-        amount: f64,
-        pixels: *const u8,
-        pixel_width: u32,
-        pixel_height: u32,
-    }
-    let native_annotations: Vec<_> = annotations
-        .iter()
-        .map(|annotation| NativeAnnotation {
-            kind: annotation.kind,
-            start: annotation.start,
-            end: annotation.end,
-            x: annotation.x,
-            y: annotation.y,
-            width: annotation.width,
-            height: annotation.height,
-            amount: annotation.amount,
-            pixels: annotation.image.as_raw().as_ptr(),
-            pixel_width: annotation.image.width(),
-            pixel_height: annotation.image.height(),
-        })
-        .collect();
+    let native_annotations = native_descriptors(annotations);
     let order = composition_order(effects, annotations);
     unsafe extern "C" {
         fn kiri_export_video(

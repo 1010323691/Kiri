@@ -900,6 +900,15 @@ pub fn check_library() -> anyhow::Result<()> {
                         ui.set_fx_tool(0);
                         ui.invoke_action("apply-effect".into());
                         assert!(ui.get_info().contains("1 个效果"));
+                        ui.set_fx_tool(8);
+                        ui.invoke_action("apply-effect".into());
+                        assert_eq!(ui.get_layer_names().row_count(), 2, "{}", ui.get_info());
+                        ui.invoke_action("layer-up".into());
+                        assert!(ui.get_layer_names().row_data(0).unwrap().contains("L2"));
+                        ui.set_fx_tool(9);
+                        ui.set_fx_text("Kiri 测试".into());
+                        ui.invoke_action("apply-effect".into());
+                        assert_eq!(ui.get_layer_names().row_count(), 3, "{}", ui.get_info());
                     }
                     ui.invoke_action("draft".into());
                     step = 2;

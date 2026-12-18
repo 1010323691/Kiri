@@ -1,3 +1,4 @@
+pub mod layer;
 mod text;
 mod vector;
 use anyhow::{Result, ensure};
