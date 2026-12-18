@@ -30,6 +30,16 @@ fn gestures(ui: &overlay::Overlay, id: &str) {
     slint::Timer::single_shot(Duration::from_millis(150), move || {
         let ui = weak.upgrade().unwrap();
         let size = ui.window().size().to_logical(ui.window().scale_factor());
+        // Check the real Winit layout: a headless surface can clip implicitly
+        // sized images differently, masking a 2x zoom on Retina displays.
+        assert!((ui.get_frame_w() - size.width).abs() < 0.01);
+        assert!((ui.get_frame_h() - size.height).abs() < 0.01);
+        eprintln!(
+            "frame {}x{} logical, scale {}",
+            ui.get_frame_w(),
+            ui.get_frame_h(),
+            ui.window().scale_factor()
+        );
         let pt = |f| LogicalPosition::new(size.width * f, size.height * f);
         let send = |e| ui.window().dispatch_event(e);
         let button = PointerEventButton::Left;

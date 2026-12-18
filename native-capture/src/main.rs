@@ -29,7 +29,14 @@ export component Overlay inherits Window {
     callback nudge(int,int);
     callback input(int,float,float);
     callback action(string);
-    Image { source: root.frame; image-fit: fill; }
+    // The source is in physical pixels. The overlay and pointer use logical points.
+    desktop := Image {
+        x: 0px; y: 0px;
+        width: root.width; height: root.height;
+        source: root.frame; image-fit: fill;
+    }
+    out property <float> frame-w: desktop.width / 1px;
+    out property <float> frame-h: desktop.height / 1px;
     Rectangle {height: root.b; background:#0007;}
     Rectangle {y:root.b + root.d; height:parent.height - self.y; background:#0007;}
     Rectangle {y:root.b; height:root.d; width:root.a; background:#0007;}
@@ -382,3 +389,56 @@ pub fn run(on_shown: fn(&Overlay, &str)) -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 thread_local! {static ACTIVE:RefCell<Option<Rc<RefCell<Option<Session>>>>>=const{RefCell::new(None)};}
+
+#[cfg(test)]
+#[test]
+fn frozen_frame_matches_window_on_scaled_displays() {
+    use slint::platform::{
+        Platform, WindowAdapter, WindowEvent,
+        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+    };
+    use slint::{PhysicalSize, PlatformError, Rgb8Pixel};
+    struct TestPlatform(Rc<MinimalSoftwareWindow>);
+    impl Platform for TestPlatform {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+    let surface = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform(surface.clone()))).unwrap();
+    let ui = Overlay::new().unwrap();
+    let (width, height) = (1920usize, 1080usize);
+    let mut image = slint::SharedPixelBuffer::<Rgb8Pixel>::new(width as _, height as _);
+    for (i, pixel) in image.make_mut_slice().iter_mut().enumerate() {
+        let x = i % width;
+        let y = i / width;
+        *pixel = Rgb8Pixel::new(
+            if x >= width / 2 { 240 } else { 20 },
+            if y >= height / 2 { 240 } else { 20 },
+            40,
+        );
+    }
+    ui.set_frame(slint::Image::from_rgb8(image));
+    ui.show().unwrap();
+    for scale_factor in [2.0, 1.5, 1.0] {
+        ui.window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+        surface.set_size(PhysicalSize::new(width as _, height as _));
+        let mut out = vec![Rgb8Pixel::default(); width * height];
+        ui.window().request_redraw();
+        assert!(surface.draw_if_needed(|renderer| {
+            renderer.render(&mut out, width);
+        }));
+        for y in [height / 4, height * 3 / 4] {
+            for x in [width / 4, width * 3 / 4] {
+                let p = out[y * width + x];
+                assert_eq!(
+                    (p.r > 80, p.g > 80),
+                    (x >= width / 2, y >= height / 2),
+                    "scale={scale_factor} at {x},{y}, pixel={p:?}"
+                );
+            }
+        }
+    }
+    ui.hide().unwrap();
+}
