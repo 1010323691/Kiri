@@ -47,6 +47,15 @@ fn gestures(ui: &overlay::Overlay, id: &str) {
             position: pt(0.25),
             button,
         });
+        if action == "window" {
+            send(WindowEvent::PointerReleased {
+                position: pt(0.25),
+                button,
+            });
+            assert!(ui.get_pending());
+            assert!(ui.window().is_visible());
+            return;
+        }
         if trace {
             frames.borrow_mut().clear();
             let weak = ui.as_weak();
@@ -86,9 +95,11 @@ fn gestures(ui: &overlay::Overlay, id: &str) {
             position: pt(0.75),
             button,
         });
+        assert!(ui.get_pending());
+        assert!(ui.window().is_visible());
         let text = match action.as_str() {
             "done" => Key::Return.into(),
-            "edit" => "e".into(),
+            "edit" => return,
             _ => Key::Escape.into(),
         };
         send(WindowEvent::KeyPressed { text });
@@ -125,8 +136,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(next(), "mapped");
     mapping.seal();
     let frame = [25, 45, 78, 255].repeat(3840 * 2160);
-    for action in ["done", "edit", "cancel"] {
+    for action in ["done", "edit", "cancel", "window"] {
         let shared = action != "cancel";
+        let windows = if action == "window" {
+            vec![[400, 300, 1200, 800]]
+        } else {
+            vec![]
+        };
         let start = Instant::now();
         if shared {
             mapping.write(&frame);
@@ -134,7 +150,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         writeln!(
             input,
             "{}",
-            serde_json::json!({"id":action,"shared":shared,"w":3840,"h":2160,"x":0,"y":0,"windows":[]})
+            serde_json::json!({"id":action,"shared":shared,"w":3840,"h":2160,"x":0,"y":0,"windows":windows})
         )?;
         if !shared {
             input.write_all(&frame)?;
@@ -148,7 +164,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             child.wait()?;
             return Err("desktop run cancelled before measurement completed".into());
         }
-        assert_eq!(reply, format!("{action} {action} 960 540 1920 1080"));
+        let rect = if action == "window" {
+            "400 300 1200 800"
+        } else {
+            "960 540 1920 1080"
+        };
+        assert_eq!(reply, format!("{action} edit {rect}"));
+        writeln!(input, "{}", serde_json::json!({"dismiss":"stale"}))?;
+        writeln!(input, "{}", serde_json::json!({"dismiss":action}))?;
+        let queued = if matches!(action, "edit" | "window") {
+            "none"
+        } else {
+            action
+        };
+        assert_eq!(next(), format!("{action} hidden {queued}"));
     }
     drop(input);
     assert!(child.wait()?.success());

@@ -2595,6 +2595,12 @@ fn create_overlay_window(
 }
 
 #[tauri::command]
+pub async fn capture_editor_painted(window: WebviewWindow, capture_id: uuid::Uuid) -> Option<String> {
+    if window.label() != "overlay" { return None; }
+    crate::fast_capture::dismiss(capture_id)
+}
+
+#[tauri::command]
 pub fn cancel_capture(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     // Keep the active capture visible to library migration until its bytes are
@@ -2776,6 +2782,7 @@ pub(crate) fn open_capture_link(
 }
 
 pub(crate) fn invalidate_capture_resources(app: &AppHandle, session: &CaptureSession) {
+    crate::fast_capture::dismiss(session.capture_id);
     let state = app.state::<AppState>();
     for label in &session.overlay_labels {
         state

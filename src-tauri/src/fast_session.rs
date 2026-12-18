@@ -33,7 +33,7 @@ pub(super) fn cancel(app: &AppHandle, id: Uuid) {
     if capture.session.as_ref().is_some_and(|s| s.capture_id == id) {
         let session = capture.session.take().unwrap();
         drop(capture);
-        teardown_cancelled_capture(app, session, false);
+        teardown_cancelled_capture(app, session, true);
     }
 }
 pub(super) fn web(
@@ -129,8 +129,19 @@ fn complete(app: &AppHandle, id: Uuid, d: &CapturedDisplay, rect: [u32; 4]) -> R
     finalize_confirmed_capture_after_overlay_destroyed(app, "native");
     Ok(())
 }
-pub(super) fn run(app: AppHandle, id: Uuid, d: CapturedDisplay) {
-    let region = match select(id, &d) {
+pub(super) fn run(app: AppHandle, id: Uuid, mut d: CapturedDisplay) {
+    // One background encode, never on the Slint pointer/render thread.
+    let mut prepared = None;
+    let region = match select(id, &d, || {
+        if d.png_data.is_empty() {
+            if let Some(frame) = d.rgba.clone() {
+                prepared = std::thread::Builder::new()
+                    .name("capture-png".into())
+                    .spawn(move || encode(&frame))
+                    .ok();
+            }
+        }
+    }) {
         Ok(Intent::Cancel) => return cancel(&app, id),
         Ok(Intent::Done(r)) => match complete(&app, id, &d, r) {
             Ok(()) => return,
@@ -139,12 +150,27 @@ pub(super) fn run(app: AppHandle, id: Uuid, d: CapturedDisplay) {
                 Some(r)
             }
         },
-        Ok(Intent::Edit(r)) => r,
+        Ok(Intent::Edit(r)) => {
+            let target = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                if crate::fast_capture::dismiss(id).is_some() {
+                    log::warn!("editor did not paint before timeout");
+                    cancel(&target, id);
+                }
+            });
+            r
+        }
         Err(e) => {
             log::warn!("native overlay unavailable: {e}");
             None
         }
     };
+    if let Some(task) = prepared {
+        if let Ok(Ok(bytes)) = task.join() {
+            d.png_data = bytes.into();
+        }
+    }
     let show = move |target: &AppHandle| {
         if let Err(error) = web(target, id, d, region) {
             log::error!("overlay fallback failed: {error}");

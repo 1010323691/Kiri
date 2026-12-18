@@ -1,4 +1,4 @@
-//! Single private child. Only a frozen frame and the terminal intent cross the pipe.
+//! Single private child. Keep the frozen frame visible until the editor has painted.
 use crate::capture::CapturedDisplay;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -18,6 +18,7 @@ pub enum Intent {
 }
 struct Engine {
     mapping: Option<kiri_frame::Mapping>,
+    holding: Option<(uuid::Uuid, std::time::Instant)>,
     child: Child,
     lines: mpsc::Receiver<String>,
 }
@@ -88,6 +89,7 @@ impl Engine {
             child,
             lines,
             mapping: None,
+            holding: None,
         };
         ensure!(
             engine.lines.recv_timeout(Duration::from_secs(4))? == "ready",
@@ -111,7 +113,12 @@ impl Engine {
         }
         Ok(engine)
     }
-    fn capture(&mut self, id: uuid::Uuid, d: &CapturedDisplay) -> Result<Intent> {
+    fn capture(
+        &mut self,
+        id: uuid::Uuid,
+        d: &CapturedDisplay,
+        on_shown: impl FnOnce(),
+    ) -> Result<Intent> {
         let frame = d.rgba.as_ref().context("missing frame")?;
         let (w, h) = frame.dimensions();
         ensure!(u64::from(w) * u64::from(h) <= 67108864);
@@ -156,6 +163,7 @@ impl Engine {
         }
         ensure!(shown == format!("{id} shown"));
         log::info!("native capture window requested in {:?}", start.elapsed());
+        on_shown();
         loop {
             let line = self.lines.recv()?;
             let mut fields = line.split_whitespace();
@@ -190,14 +198,18 @@ impl Engine {
         }
     }
 }
-pub fn select(id: uuid::Uuid, d: &CapturedDisplay) -> Result<Intent> {
+pub fn select(id: uuid::Uuid, d: &CapturedDisplay, on_shown: impl FnOnce()) -> Result<Intent> {
     let mut worker = ENGINE.lock().unwrap();
     if worker.is_none() {
         *worker = Some(start().inspect_err(|_| {
             FAILURES.fetch_add(1, Ordering::Relaxed);
         })?);
     }
-    let result = worker.as_mut().unwrap().capture(id, d);
+    let engine = worker.as_mut().unwrap();
+    let result = engine.capture(id, d, on_shown);
+    if matches!(result, Ok(Intent::Edit(_))) {
+        engine.holding = Some((id, std::time::Instant::now()));
+    }
     if result.is_err() {
         worker.take();
         FAILURES.fetch_add(1, Ordering::Relaxed);
@@ -205,6 +217,41 @@ pub fn select(id: uuid::Uuid, d: &CapturedDisplay) -> Result<Intent> {
         FAILURES.store(0, Ordering::Relaxed);
     }
     result
+}
+
+// Never wait for a different in-flight selection on the UI thread.
+pub fn dismiss(id: uuid::Uuid) -> Option<String> {
+    let mut worker = ENGINE.try_lock().ok()?;
+    let engine = worker.as_mut()?;
+    let (active, released) = engine.holding?;
+    if active != id {
+        return None;
+    }
+    engine.holding = None;
+    let reply = (|| -> Result<String> {
+        writeln!(
+            engine.child.stdin.as_mut().unwrap(),
+            "{}",
+            serde_json::json!({"dismiss":id})
+        )?;
+        let line = engine.lines.recv_timeout(Duration::from_secs(1))?;
+        let action = line
+            .strip_prefix(&format!("{id} hidden "))
+            .context("unexpected dismissal")?;
+        ensure!(matches!(action, "none" | "cancel" | "done"));
+        Ok(action.to_owned())
+    })();
+    match reply {
+        Ok(action) => {
+            log::info!("native overlay handed off in {:?}", released.elapsed());
+            Some(action)
+        }
+        Err(error) => {
+            log::warn!("discarding unresponsive native overlay: {error}");
+            worker.take();
+            None
+        }
+    }
 }
 
 #[cfg(test)]

@@ -296,6 +296,7 @@ pub fn run() {
             commands::paste_clipboard_image,
             commands::start_capture,
             commands::authorize_screenshot,
+            commands::capture_editor_painted,
             commands::cancel_capture,
             commands::prepare_capture_annotation,
             commands::confirm_capture,

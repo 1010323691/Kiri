@@ -5,12 +5,17 @@ The parent owns capture, OS permissions, clipboard writes and persistence.
 The helper uses Slint 1.19.1 and Rust 1.95+. The main Cargo build stages the
 target-specific helper. No checkout of the original private projects is needed.
 
-- Drag to select, click a window when available, move the selection or use its eight handles.
-- Nudge with arrow keys. Copy the sampled HEX color with Ctrl/Cmd+C.
+- Drag to select or click a window. On release, the full Kiri toolbar opens automatically. Move or resize the selection before picking a tool.
+- Copy the sampled HEX color with Ctrl/Cmd+C before selecting.
 - Press Enter or double-click inside the selection to copy and save.
-- Press E or click Edit for Kiri's full toolbar, including annotations and precise sizing.
+- Press E before selecting to open the original mode selector. There is no intermediate Edit button.
 - Esc cancels. Right-click clears an existing selection, then cancels.
 - Direct OCR and recording shortcuts use the original UI.
+
+The host starts PNG encoding off the input thread after the helper shows the frame.
+Slint keeps the selection visible until the WebView loads its image and crosses two
+animation frames. The dismissal is scoped to the capture UUID and returns any
+Enter/Escape queued by Slint. A missing editor acknowledgement times out after 10 s.
 
 Set `KIRI_CAPTURE_ENGINE=software` to select the software renderer or
 `KIRI_CAPTURE_ENGINE=webview` to skip the helper. By default the helper tries

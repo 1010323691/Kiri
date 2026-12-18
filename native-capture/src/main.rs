@@ -21,7 +21,7 @@ export component Overlay inherits Window {
     in property <float> w;
     in property <float> h;
     in property <string> status;
-    in property <bool> selected;
+    in property <bool> pending;
     private property <length> a: l * self.width;
     private property <length> b: t * self.height;
     private property <length> c: w * self.width;
@@ -104,25 +104,11 @@ export component Overlay inherits Window {
         }
         moved => { root.input(0,self.mouse-x / root.width,self.mouse-y / root.height); }
     }
-    Rectangle {
+    if !root.pending: Rectangle {
         x: 16px; y:16px; width:220px; height:30px; background:#161b24ed; border-radius:7px;
         Text {text:root.status; color:white; font-size:13px; horizontal-alignment:center; vertical-alignment:center;}
     }
-    Rectangle {
-        width: root.selected ? 260px : 158px; height:42px;
-        x: clamp(root.selected ? root.a + root.c - self.width : (root.width - self.width) / 2, 4px, root.width - self.width - 4px);
-        y: root.selected ? (root.b + root.d + 54px < root.height ? root.b + root.d + 8px : max(4px,root.b - 50px)) : 14px;
-        background:#161b24f5; border-radius:10px;
-        HorizontalLayout {
-            padding:5px; spacing:4px;
-            for item in [{label:"×",cmd:"cancel"},{label:"Edit ···",cmd:"edit"},{label:"✓ Enter",cmd:"done"}]: Rectangle {
-                visible: item.cmd != "done" || root.selected;
-                border-radius:6px; background: tap.has-hover ? #406383 : item.cmd == "done" ? #1269d5 : #2b3441;
-                Text {text:item.label;color:white;horizontal-alignment:center;vertical-alignment:center;}
-                tap := TouchArea {clicked => {root.action(item.cmd);}}
-            }
-        }
-    }
+
 }
 }
 struct Session {
@@ -131,8 +117,8 @@ struct Session {
     h: i32,
     selection: SelectionMachine,
     windows: Vec<PxRect>,
-    press: Option<(i32, i32, bool, bool)>,
-    click: Option<(i32, i32, std::time::Instant)>,
+    press: Option<(i32, i32, bool)>,
+    queued: Option<String>,
     pixels: slint::SharedPixelBuffer<slint::Rgba8Pixel>,
     color: String,
 }
@@ -141,7 +127,7 @@ fn paint(ui: &Overlay, s: &Session, r: PxRect) {
     ui.set_t(r.y as f32 / s.h as f32);
     ui.set_w(r.w as f32 / s.w as f32);
     ui.set_h(r.h as f32 / s.h as f32);
-    ui.set_selected(s.selection.phase() == Phase::Selected);
+
     ui.set_status(
         if r.is_empty() {
             format!("{}, {}    {}", ui.get_px(), ui.get_py(), s.color)
@@ -188,7 +174,13 @@ pub fn run(on_shown: fn(&Overlay, &str)) -> Result<(), Box<dyn std::error::Error
     ui.on_action(move |action| {
         let Some(ui) = weak.upgrade() else { return };
         let mut slot = inner.borrow_mut();
-        let Some(s) = slot.as_ref() else { return };
+        let Some(s) = slot.as_mut() else { return };
+        if ui.get_pending() && action != "dismiss" {
+            if (action == "done" || action == "cancel") && s.queued.is_none() {
+                s.queued = Some(action.to_string());
+            }
+            return;
+        }
         if action == "color" {
             if !s.color.is_empty() {
                 println!("{} color {}", s.id, s.color);
@@ -199,14 +191,25 @@ pub fn run(on_shown: fn(&Overlay, &str)) -> Result<(), Box<dyn std::error::Error
         if action == "done" && (r.w < 3 || r.h < 3) {
             return;
         }
+        if action == "edit" {
+            ui.set_pending(true);
+            ui.set_magnify(false);
+            println!("{} edit {} {} {} {}", s.id, r.x, r.y, r.w, r.h);
+            return;
+        }
+        // Withdraw before restoring the non-fullscreen size.
+        let _ = ui.hide();
         #[cfg(target_os = "macos")]
         ui.window().with_winit_window(|w| {
             use slint::winit_030::winit::platform::macos::WindowExtMacOS;
             w.set_simple_fullscreen(false);
         });
-        let _ = ui.hide();
         ui.set_frame(Default::default());
-        println!("{} {} {} {} {} {}", s.id, action, r.x, r.y, r.w, r.h);
+        if action == "dismiss" {
+            println!("{} hidden {}", s.id, s.queued.as_deref().unwrap_or("none"));
+        } else {
+            println!("{} {} {} {} {} {}", s.id, action, r.x, r.y, r.w, r.h);
+        }
         *slot = None;
     });
     let weak = ui.as_weak();
@@ -220,6 +223,9 @@ pub fn run(on_shown: fn(&Overlay, &str)) -> Result<(), Box<dyn std::error::Error
     let inner = state.clone();
     ui.on_nudge(move |x, y| {
         let Some(ui) = weak.upgrade() else { return };
+        if ui.get_pending() {
+            return;
+        }
         if let Some(s) = inner.borrow_mut().as_mut() {
             if s.selection.nudge(x, y) {
                 paint(&ui, s, s.selection.rect().unwrap_or_default())
@@ -232,6 +238,9 @@ pub fn run(on_shown: fn(&Overlay, &str)) -> Result<(), Box<dyn std::error::Error
         let Some(ui) = weak.upgrade() else { return };
         let mut slot = inner.borrow_mut();
         let Some(s) = slot.as_mut() else { return };
+        if ui.get_pending() {
+            return;
+        }
         let (x, y) = (
             ((u * s.w as f32).round() as i32).clamp(0, s.w),
             ((v * s.h as f32).round() as i32).clamp(0, s.h),
@@ -249,17 +258,8 @@ pub fn run(on_shown: fn(&Overlay, &str)) -> Result<(), Box<dyn std::error::Error
         let hover = s.windows.iter().copied().find(|r| r.contains(x, y));
         let event = match kind {
             1 | 3 => {
-                s.press = (kind == 1).then(|| {
-                    (
-                        x,
-                        y,
-                        s.selection.rect().is_none(),
-                        s.selection.hit_test(0, x, y) == selection::Hit::Inside,
-                    )
-                });
-                if kind == 3 {
-                    s.click = None;
-                }
+                s.press = (kind == 1).then(|| (x, y, s.selection.rect().is_none()));
+
                 Input::Press {
                     monitor: 0,
                     x,
@@ -283,30 +283,17 @@ pub fn run(on_shown: fn(&Overlay, &str)) -> Result<(), Box<dyn std::error::Error
         let out = s.selection.handle(event);
         if kind == 0
             && s.press
-                .is_some_and(|(a, b, _, _)| (x - a).abs() >= 3 || (y - b).abs() >= 3)
+                .is_some_and(|(a, b, _)| (x - a).abs() >= 3 || (y - b).abs() >= 3)
         {
             s.press = None;
-            s.click = None;
         }
         if kind == 2 {
-            let previous = s.click.take();
-            if let Some((a, b, empty, inside)) = s.press.take()
+            if let Some((a, b, true)) = s.press.take()
                 && (x - a).abs() < 3
                 && (y - b).abs() < 3
+                && let Some(r) = hover
             {
-                if empty && let Some(r) = hover {
-                    s.selection.set_selection(0, r);
-                }
-                if inside {
-                    if previous.is_some_and(|(i, j, t)| {
-                        t.elapsed().as_millis() <= 450 && (i - x).abs() < 4 && (j - y).abs() < 4
-                    }) {
-                        drop(slot);
-                        ui.invoke_action("done".into());
-                        return;
-                    }
-                    s.click = Some((x, y, std::time::Instant::now()));
-                }
+                s.selection.set_selection(0, r);
             }
         }
         if out == Outcome::Cancelled {
@@ -315,6 +302,18 @@ pub fn run(on_shown: fn(&Overlay, &str)) -> Result<(), Box<dyn std::error::Error
             return;
         }
         paint(&ui, s, s.selection.rect().or(hover).unwrap_or_default());
+        if kind == 2
+            && s.selection.phase() == Phase::Selected
+            // The editor requires three logical points on both axes.
+            && s.selection.rect().is_some_and(|r| {
+                r.w >= 3 && r.h >= 3 &&
+                r.w as f32 * ui.get_frame_w() >= 3. * s.w as f32 &&
+                r.h as f32 * ui.get_frame_h() >= 3. * s.h as f32
+            })
+        {
+            drop(slot);
+            ui.invoke_action("edit".into());
+        }
     });
     let weak = ui.as_weak();
     std::thread::spawn(move || {
@@ -327,6 +326,28 @@ pub fn run(on_shown: fn(&Overlay, &str)) -> Result<(), Box<dyn std::error::Error
                 std::process::exit(0)
             }
             let meta: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if let Some(id) = meta["dismiss"].as_str() {
+                let id = id.to_owned();
+                let weak = weak.clone();
+                slint::invoke_from_event_loop(move || {
+                    let current = ACTIVE.with(|f| {
+                        f.borrow()
+                            .as_ref()
+                            .unwrap()
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|s| s.id == id)
+                    });
+                    if let Some(ui) = weak.upgrade()
+                        && current
+                        && ui.get_pending()
+                    {
+                        ui.invoke_action("dismiss".into());
+                    }
+                })
+                .unwrap();
+                continue;
+            }
             if let Some(key) = meta["map"].as_str() {
                 mapping = kiri_frame::Mapping::open(key, false).ok();
                 println!("{}", if mapping.is_some() { "mapped" } else { "pipe" });
@@ -363,10 +384,11 @@ pub fn run(on_shown: fn(&Overlay, &str)) -> Result<(), Box<dyn std::error::Error
                     selection: SelectionMachine::new(vec![(w, h)], vec![8]),
                     windows,
                     press: None,
-                    click: None,
+                    queued: None,
                     pixels,
                     color: String::new(),
                 };
+                ui.set_pending(false);
                 ui.set_magnify(false);
                 paint(&ui, &s, PxRect::default());
                 ACTIVE.with(|f| f.borrow().as_ref().unwrap().replace(Some(s)));
