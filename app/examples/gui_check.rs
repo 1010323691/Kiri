@@ -91,7 +91,20 @@ fn main() -> anyhow::Result<()> {
         u.set_section(5);
         snap("history", 1100, 760);
         u.set_settings(true);
+        u.set_login_ready(true);
+        u.set_dock(true);
+        u.set_pretty_keys(slint::ModelRc::new(slint::VecModel::from(
+            ["⇧ ⌘ A", "⇧ ⌘ R", "⇧ ⌘ T", "⇧ ⌘ L", "⇧ ⌘ P", "⇧ ⌘ S"]
+                .map(slint::SharedString::from)
+                .to_vec(),
+        )));
         snap("settings", 940, 640);
+        for (i, x) in [216., 277., 350., 416.].into_iter().enumerate() {
+            click(x, 82.);
+            assert_eq!(u.get_settings_tab(), i as i32);
+            snap(&format!("tab{i}"), 1100, 760);
+            snap(&format!("small-tab{i}"), 940, 640);
+        }
         u.set_settings(false);
         u.set_viewer(true);
         u.set_title_text("截图示例".into());
@@ -104,6 +117,22 @@ fn main() -> anyhow::Result<()> {
         u.set_native_effects(true);
         u.set_duration(8.);
         u.set_editing(true);
+        u.set_clips(slint::ModelRc::new(slint::VecModel::from(vec![
+            ClipBlock {
+                offset: 0.,
+                fraction: 0.4,
+                start: 0.,
+                end: 3.,
+                speed: 1.,
+            },
+            ClipBlock {
+                offset: 0.4,
+                fraction: 0.6,
+                start: 3.,
+                end: 8.,
+                speed: 1.,
+            },
+        ])));
         snap("movie", 1100, 760);
         u.hide()?;
     }
@@ -172,6 +201,10 @@ fn main() -> anyhow::Result<()> {
             click(x, 85.);
         }
         assert_eq!(&*log.borrow(), &["copy", "pin", "trash"]);
+        u.set_undo(true);
+        snap("undo", 360, 60);
+        click(300., 30.);
+        assert_eq!(log.borrow().last().unwrap(), "undo");
         u.hide()?;
         let c = ConfirmWindow::new()?;
         c.set_title_text("清空回收站".into());

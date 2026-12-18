@@ -380,5 +380,17 @@ export component Pin inherits Window {
             it:=TouchArea {clicked=>{root.preset(i);}}
         }
     }
+    resize:=TouchArea {
+        x:parent.width - 18px;y:parent.height - 18px;width:18px;height:18px;
+        mouse-cursor:se-resize;
+        property<length> base-w;
+        property<length> base-h;
+        if self.has-hover || root.hover:Image {width:15px;height:15px;source:@image-url("icons/grip-vertical.svg");colorize:#888;}
+        pointer-event(e)=>{if e.kind==PointerEventKind.down {self.base-w=root.width;self.base-h=root.height;}}
+        moved=>{if self.pressed {
+            root.resize-pin(self.base-w/1px,self.base-h/1px,(self.mouse-x - self.pressed-x)/1px,(self.mouse-y - self.pressed-y)/1px);
+        }}
+    }
+    callback resize-pin(float,float,float,float);
     if root.hover && root.width>328px:Text {x:8px;y:root.height - 28px;text:root.color-hex;color:white;stroke:#000;stroke-width:1px;font-size:12px;}
 }

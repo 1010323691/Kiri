@@ -11,6 +11,17 @@ pub fn show(data: image::RgbaImage) -> Result<(), slint::PlatformError> {
     pin.window()
         .set_size(slint::PhysicalSize::new(width, height));
     let weak = pin.as_weak();
+    let resize = pin.as_weak();
+    pin.on_resize_pin(move |w, h, x, y| {
+        if let Some(pin) = resize.upgrade() {
+            let (dx, dy) = (x / w, y / h);
+            let scale = (1. + if dx.abs() > dy.abs() { dx } else { dy })
+                .max((80. / w).max(60. / h).min(1.))
+                .min(16384. / w.max(h));
+            pin.window()
+                .set_size(slint::LogicalSize::new(w * scale, h * scale));
+        }
+    });
     pin.on_dismiss(move || {
         if let Some(pin) = weak.upgrade() {
             let _ = pin.hide();

@@ -1,3 +1,4 @@
+mod selection;
 use super::*;
 use anyhow::{Context, Result, ensure};
 use kiri_core::core::{
@@ -22,6 +23,8 @@ struct Sheet {
 enum Edit {
     Crop(PxRect),
     Draw(Mark),
+    Update(usize, Option<Mark>),
+    Shift(usize, i32, i32),
     Remove(usize),
     Rewrite(usize, String),
 }
@@ -95,12 +98,9 @@ impl Sheet {
     fn render(&self) -> Result<render::Export> {
         let r = self.rect();
         let marks = self
-            .edits
-            .iter()
-            .filter_map(|e| match e {
-                Edit::Draw(m) => Some(m.clone()),
-                _ => None,
-            })
+            .visible_marks()
+            .into_iter()
+            .map(|(_, m)| m.clone())
             .collect::<Vec<_>>();
         let mut document = self.old.as_deref().cloned();
         let mut base = None;
@@ -109,7 +109,7 @@ impl Sheet {
             if self
                 .edits
                 .iter()
-                .any(|e| matches!(e, Edit::Remove(_) | Edit::Rewrite(..)))
+                .any(|e| matches!(e, Edit::Remove(_) | Edit::Rewrite(..) | Edit::Shift(..)))
             {
                 let mut frame =
                     image::load_from_memory(self.original.as_ref().context("没有原图")?)?
@@ -119,6 +119,9 @@ impl Sheet {
                     "原始图像尺寸不符"
                 );
                 for op in &self.edits {
+                    if let Edit::Shift(i, x, y) = op {
+                        selection::offset(old.marks.get_mut(*i).context("标注已变更")?, *x, *y);
+                    }
                     if let Edit::Rewrite(i, s) = op {
                         use kiri_core::core::annotation::AnnotationMark::*;
                         match old.marks.get_mut(*i) {
@@ -380,6 +383,21 @@ fn show(mut sheet: Sheet) -> Result<()> {
                     m.sheet.edits.push(op);
                     m.redo.clear();
                 }
+                "delete-selected" if ui.get_tool() == 11 && ui.get_selected_id() >= 0 => {
+                    let i = ui.get_selected_id() as usize;
+                    if i >= selection::SAVED {
+                        let index = i - selection::SAVED;
+                        if !m.sheet.remaining().contains(&index) {
+                            return None;
+                        }
+                        m.sheet.edits.push(Edit::Remove(index));
+                    } else if !m.sheet.visible_marks().iter().any(|(n, _)| *n == i) {
+                        return None;
+                    } else {
+                        m.sheet.edits.push(Edit::Update(i, None));
+                    }
+                    m.redo.clear();
+                }
                 "undo" => m.redo.push(m.sheet.edits.pop()?),
                 "redo" => m.sheet.edits.push(m.redo.pop()?),
                 "save" if m.sheet.id.is_none() || !m.sheet.edits.is_empty() => {
@@ -387,9 +405,7 @@ fn show(mut sheet: Sheet) -> Result<()> {
                 }
                 _ => return None,
             }
-            if !m.sheet.edits.is_empty() {
-                ui.set_tool(0);
-            }
+            ui.set_selected_id(-1);
             Some(m.sheet.clone())
         });
         if let Some(sheet) = sheet {
@@ -410,6 +426,7 @@ fn show(mut sheet: Sheet) -> Result<()> {
                 rect.y + (y.clamp(0., 1.) * rect.h as f32).round() as i32,
             );
             if kind == 1 {
+                if ui.get_tool()==11 {selection::pick(&ui,&m.sheet,point);}else{ui.set_selected_id(-1);}
                 m.points = vec![point];
                 return None;
             }
@@ -422,7 +439,7 @@ fn show(mut sheet: Sheet) -> Result<()> {
             }
             let points = std::mem::take(&mut m.points);
             let r = PxRect::from_corners(start, point);
-            if ui.get_tool() == 7 {
+            if ui.get_tool()==11{selection::translate(&ui,&mut m.sheet,start,point)?;}else if ui.get_tool() == 7 {
                 if !ui.get_can_crop() || r.is_empty() {
                     return None;
                 }
@@ -605,6 +622,10 @@ fn reopen_crop_append_preserve_original_and_reject_stale_save() -> Result<()> {
     let old = lib.load_editor_snapshot(&id)?;
     let mut sheet = Sheet::load(&lib, id)?;
     assert_eq!(sheet.full.w, 96);
+    sheet.edits.push(Edit::Shift(0, 10, 0));
+    let shifted = sheet.render()?;
+    assert_eq!(shifted.rendered.get_pixel(10, 10).0, [255; 4]);
+    assert_ne!(shifted.rendered.get_pixel(20, 10).0, [255; 4]);
     sheet.edits.push(Edit::Draw(Mark::Line((40, 40), (84, 84))));
     sheet.save(&mut lib)?;
     let new = lib.load_editor_snapshot(&id)?;

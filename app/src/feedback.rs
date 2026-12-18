@@ -53,13 +53,60 @@ pub fn saved(
         slint::SharedPixelBuffer::clone_from_slice(img.as_raw(), img.width(), img.height()),
     ));
     ui.set_detail(detail.into());
+    let weak = ui.as_weak();
     ui.on_action(move |key| {
+        let Some(card) = weak.upgrade() else {
+            return;
+        };
+        if card.get_pending() {
+            return;
+        }
+        if matches!(key.as_str(), "trash" | "undo") {
+            let restore = key == "undo";
+            let target = card.as_weak();
+            let task = Output::Library(Box::new(move |ctx| {
+                let result = (|| -> anyhow::Result<()> {
+                    let lib = ctx.library_mut()?;
+                    let item = lib
+                        .asset_by_id(&id)
+                        .ok_or_else(|| anyhow::anyhow!("素材已不存在"))?;
+                    anyhow::ensure!(item.trashed_at.is_some() == restore, "素材状态已变化");
+                    if restore {
+                        lib.restore(&id)?;
+                    } else {
+                        lib.move_to_trash(&id)?;
+                    }
+                    Ok(())
+                })();
+                let success = result.is_ok();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if success {
+                        library::refresh();
+                    }
+                    if let Some(card) = target.upgrade() {
+                        card.set_pending(false);
+                        if success && card.window().is_visible() {
+                            if restore {
+                                dismiss();
+                            } else {
+                                card.set_undo(true);
+                            }
+                        }
+                    }
+                });
+                result
+            }));
+            if desktop(|d| d.jobs.output.try_send(task)).is_ok() {
+                card.set_pending(true);
+            } else {
+                library::error("操作队列忙，请重试".into());
+            }
+            return;
+        }
         dismiss();
         match key.as_str() {
             "open" => photo::open(id),
-            "copy" | "pin" | "trash" => {
-                library::asset_action(id, key.to_string(), None, String::new())
-            }
+            "copy" | "pin" => library::asset_action(id, key.to_string(), None, String::new()),
             _ => (),
         }
     });
@@ -82,11 +129,20 @@ pub fn saved(
     });
     let timer = slint::Timer::default();
     let weak = ui.as_weak();
+    let elapsed = std::cell::Cell::new(0u32);
     timer.start(
         slint::TimerMode::Repeated,
-        Duration::from_millis(1200),
+        Duration::from_millis(250),
         move || {
-            if weak.upgrade().is_some_and(|u| !u.get_hovered()) {
+            let Some(u) = weak.upgrade() else {
+                return;
+            };
+            if u.get_pending() || u.get_hovered() {
+                elapsed.set(0);
+                return;
+            }
+            elapsed.set(elapsed.get() + 250);
+            if elapsed.get() >= if u.get_undo() { 3000 } else { 8000 } {
                 dismiss();
             }
         },

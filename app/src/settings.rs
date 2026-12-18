@@ -169,7 +169,9 @@ pub fn install(root: &Path, ui: &Overlay) -> Result<()> {
                     keys.held.remove(&ev.id());
                     return None;
                 }
-                if library::current().is_some_and(|u| u.get_settings() && u.window().is_visible()) {
+                if library::current().is_some_and(|u| {
+                    u.get_settings() && u.get_recording_key() >= 0 && u.window().is_visible()
+                }) {
                     return None;
                 }
                 let idx = keys
@@ -240,13 +242,33 @@ pub fn populate(ui: &Library) {
                     .filter_map(|(i, n)| (keys.bindings[i] != keys.registered[i]).then_some(*n))
                     .collect::<Vec<_>>();
                 ui.set_info(if missing.is_empty() {
-                    "快捷键正常，编辑设置时暂停响应".into()
+                    "".into()
                 } else {
                     format!("快捷键未注册，请重试 {}", missing.join("、")).into()
                 });
             }
         });
     }
+    let labels = [&a, &b, &c, &d, &e, &f].map(|key| {
+        if key.is_empty() {
+            return slint::SharedString::from("未设置");
+        }
+        key.split('+')
+            .map(|part| match part.to_ascii_lowercase().as_str() {
+                "super" | "meta" | "command" => "⌘",
+                "shift" => "⇧",
+                "control" | "ctrl" => "⌃",
+                "alt" => "⌥",
+                _ => part
+                    .strip_prefix("Key")
+                    .or_else(|| part.strip_prefix("Digit"))
+                    .unwrap_or(part),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+            .into()
+    });
+    ui.set_pretty_keys(slint::ModelRc::new(slint::VecModel::from(labels.to_vec())));
     ui.set_shortcut(a);
     ui.set_record_key(b);
     ui.set_ocr_key(c);
@@ -358,4 +380,74 @@ pub fn retry(ui: &Library, reset: bool) -> Result<()> {
     })?;
     ui.set_info("快捷键注册成功".into());
     Ok(())
+}
+
+pub fn commit(ui: &Library) -> Result<()> {
+    let result = apply(ui);
+    populate(ui);
+    result?;
+    ui.set_info("".into());
+    Ok(())
+}
+pub fn set_binding(ui: &Library, index: i32, value: slint::SharedString) {
+    match index {
+        0 => ui.set_shortcut(value),
+        1 => ui.set_record_key(value),
+        2 => ui.set_ocr_key(value),
+        3 => ui.set_library_key(value),
+        4 => ui.set_pause_key(value),
+        5 => ui.set_stop_key(value),
+        _ => (),
+    }
+}
+use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
+pub fn listen(ui: &Library, key: PhysicalKey, mods: ModifiersState) -> Result<()> {
+    let PhysicalKey::Code(code) = key else {
+        return Ok(());
+    };
+    match code {
+        KeyCode::ShiftLeft
+        | KeyCode::ShiftRight
+        | KeyCode::SuperLeft
+        | KeyCode::SuperRight
+        | KeyCode::AltLeft
+        | KeyCode::AltRight
+        | KeyCode::ControlLeft
+        | KeyCode::ControlRight => return Ok(()),
+        KeyCode::Escape => {
+            ui.set_recording_key(-1);
+            return Ok(());
+        }
+        _ => (),
+    }
+    let mut value = String::new();
+    if mods.control_key() {
+        value.push_str("Ctrl+");
+    }
+    if mods.alt_key() {
+        value.push_str("Alt+");
+    }
+    if mods.shift_key() {
+        value.push_str("Shift+");
+    }
+    if mods.super_key() {
+        value.push_str("Super+");
+    }
+    let index = ui.get_recording_key();
+    ui.set_recording_key(-1);
+    if !(mods.is_empty() && matches!(code, KeyCode::Backspace | KeyCode::Delete)) {
+        value.push_str(&format!("{code:?}"));
+        if mods.is_empty()
+            && !rfd::MessageDialog::new()
+                .set_title("使用单键快捷键？")
+                .set_description("在其他应用中输入这个键也会触发 Kiri。")
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show()
+                .eq(&rfd::MessageDialogResult::Yes)
+        {
+            return Ok(());
+        }
+    }
+    set_binding(ui, index, value.into());
+    commit(ui)
 }

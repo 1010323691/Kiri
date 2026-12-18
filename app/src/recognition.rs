@@ -416,7 +416,7 @@ fn reject_unsafe_ocr_destinations_before_confirmation() {
     assert!(destination("https://example.net", "model\nspoof").is_err());
 }
 #[cfg(target_os = "macos")]
-mod profiles;
+pub(super) mod profiles;
 pub(super) fn recognize(png: &[u8], cancel: &AtomicBool) -> Result<String> {
     let exe = std::env::current_exe()?;
     #[cfg(target_os = "macos")]

@@ -104,8 +104,27 @@ pub fn open(overlay: &Overlay) {
     ui.set_mac(cfg!(target_os = "macos"));
     let weak = ui.as_weak();
     let shot = overlay.as_weak();
+    let providers = RefCell::new(None);
     ui.on_action(move |key| {
         let ui = weak.unwrap();
+        if key.starts_with("profile") {
+            use recognition::profiles;
+            ui.set_status("".into());
+            let result = if key == "profiles-init" {
+                profiles::bind(&ui, true).map(|p| *providers.borrow_mut() = p)
+            } else {
+                profiles::action(&ui, &providers.borrow(), &key)
+            };
+            if let Err(err) = result {
+                ui.set_status(err.to_string().into());
+                ui.set_info(err.to_string().into());
+            } else if key == "profile-save"
+                || (key == "profile-delete" && !ui.get_status().is_empty())
+            {
+                ui.set_profile_open(false);
+            }
+            return;
+        }
         if key == "capture" {
             let _ = ui.hide();
             ui.set_uid("".into());
@@ -141,13 +160,37 @@ pub fn open(overlay: &Overlay) {
         ui.set_picture(Default::default());
         ui.set_uid("".into());
         ui.set_movie(false);
+        ui.set_api_key("".into());
+        ui.set_profile_open(false);
+        ui.set_recording_key(-1);
         rows::reset(&ui);
         ui.set_rows(Default::default());
         ui.set_note("".into());
         slint::CloseRequestResponse::HideWindow
     });
     let weak = ui.as_weak();
+    let modifiers = Cell::new(slint::winit_030::winit::keyboard::ModifiersState::empty());
     ui.window().on_winit_window_event(move |_, event| {
+        use slint::winit_030::winit::event::{ElementState, WindowEvent};
+        let ui = weak.unwrap();
+        match event {
+            WindowEvent::ModifiersChanged(m) => modifiers.set(m.state()),
+            WindowEvent::Focused(false) => {
+                ui.set_recording_key(-1);
+                modifiers.set(Default::default());
+            }
+            WindowEvent::KeyboardInput { event, .. }
+                if ui.get_settings() && ui.get_recording_key() >= 0 =>
+            {
+                if event.state == ElementState::Pressed && !event.repeat {
+                    if let Err(e) = settings::listen(&ui, event.physical_key, modifiers.get()) {
+                        ui.set_info(e.to_string().into());
+                    }
+                }
+                return slint::winit_030::EventResult::PreventDefault;
+            }
+            _ => (),
+        }
         if let slint::winit_030::winit::event::WindowEvent::DroppedFile(path) = event {
             let p = path.clone();
             let _ = weak.upgrade_in_event_loop(move |_| import(vec![p]));
@@ -605,10 +648,15 @@ fn action(ui: &Library, key: &str) -> Result<()> {
 
             return Ok(());
         }
-        "apply" => {
-            settings::apply(ui)?;
-            ui.set_info("设置已保存".into());
-            ui.set_settings(false);
+        "clear-key" | "reset-key" | "apply" => {
+            ui.set_recording_key(-1);
+            if key == "clear-key" {
+                settings::set_binding(ui, ui.get_key_target() - 1, "".into());
+            }
+            if key == "reset-key" {
+                settings::retry(ui, true)?;
+            }
+            settings::commit(ui)?;
 
             return Ok(());
         }

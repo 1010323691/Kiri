@@ -4,7 +4,33 @@ pub struct Profiles {
     store: OcrProviderManager,
     rows: RefCell<Vec<OcrProviderProfileDto>>,
 }
-pub fn bind(ui: &Recognition, enable: bool) -> Result<Option<Profiles>> {
+// Both the settings panel and recognition dialog use the same validated provider store.
+macro_rules! fields {
+    ($($get:ident -> $ret:ty,)* ; $($set:ident : $ty:ty,)*) => {
+        pub trait Fields {
+            $(fn $get(&self)->$ret;)*
+            $(fn $set(&self, v:$ty);)*
+            fn active(&self,index:i32);
+        }
+        impl Fields for Recognition{
+            $(fn $get(&self)->$ret{self.$get()})*
+            $(fn $set(&self,v:$ty){self.$set(v)})*
+            fn active(&self,_:i32){}
+        }
+        impl Fields for Library{
+            $(fn $get(&self)->$ret{self.$get()})*
+            $(fn $set(&self,v:$ty){self.$set(v)})*
+            fn active(&self,i:i32){self.set_active_engine(i);}
+        }
+    }
+}
+use slint::SharedString as S;
+fields! {
+    get_provider_kind->i32,get_profile_index->i32,get_endpoint->S,get_profile_name->S,get_model_name->S,get_api_key->S,;
+    set_provider_kind:i32,set_profiles_enabled:bool,set_profiles:slint::ModelRc<S>,set_status:S,set_profile_index:i32,
+    set_endpoint:S,set_profile_name:S,set_model_name:S,set_api_key:S,
+}
+pub fn bind(ui: &impl Fields, enable: bool) -> Result<Option<Profiles>> {
     if !enable || settings::directory().as_os_str().is_empty() {
         return Ok(None);
     }
@@ -16,7 +42,7 @@ pub fn bind(ui: &Recognition, enable: bool) -> Result<Option<Profiles>> {
     refresh(ui, &p, p.store.settings());
     Ok(Some(p))
 }
-fn refresh(ui: &Recognition, p: &Profiles, state: OcrProviderSettingsDto) {
+fn refresh(ui: &impl Fields, p: &Profiles, state: OcrProviderSettingsDto) {
     let mut list = vec![slint::SharedString::from("本地 / 新配置")];
     let mut selected = 0;
     for row in &state.profiles {
@@ -30,20 +56,26 @@ fn refresh(ui: &Recognition, p: &Profiles, state: OcrProviderSettingsDto) {
     p.rows.replace(state.profiles);
     ui.set_profiles(slint::ModelRc::new(slint::VecModel::from(list)));
     ui.set_profile_index(selected);
+    ui.active(selected);
     select(ui, p);
     if let Some(message) = state.warning {
         ui.set_status(message.into());
     }
 }
-fn current(ui: &Recognition, p: &Profiles) -> Option<OcrProviderProfileDto> {
+fn current(ui: &impl Fields, p: &Profiles) -> Option<OcrProviderProfileDto> {
     p.rows
         .borrow()
         .get((ui.get_profile_index() - 1) as usize)
         .cloned()
 }
-fn select(ui: &Recognition, p: &Profiles) {
+fn select(ui: &impl Fields, p: &Profiles) {
     let row = current(ui, p);
     ui.set_api_key("".into());
+    ui.set_provider_kind(match row.as_ref().map(|r| r.provider) {
+        Some(OcrProviderPreset::AliyunBailian) => 0,
+        Some(OcrProviderPreset::OpenAi) => 1,
+        _ => 2,
+    });
     ui.set_profile_name(
         row.as_ref()
             .map(|r| r.name.as_str())
@@ -63,10 +95,22 @@ fn select(ui: &Recognition, p: &Profiles) {
             .into(),
     );
 }
-pub fn action(ui: &Recognition, profiles: &Option<Profiles>, key: &str) -> Result<()> {
+pub fn action(ui: &impl Fields, profiles: &Option<Profiles>, key: &str) -> Result<()> {
     let p = profiles.as_ref().context("配置不可用")?;
     let row = current(ui, p);
+    let provider = match ui.get_provider_kind() {
+        0 => OcrProviderPreset::AliyunBailian,
+        1 => OcrProviderPreset::OpenAi,
+        _ => OcrProviderPreset::CustomOpenAi,
+    };
     let state = match key {
+        "profile-preset" => {
+            let (url, model) = provider.defaults();
+            ui.set_endpoint(url.into());
+            ui.set_model_name(model.into());
+            ui.set_api_key("".into());
+            return Ok(());
+        }
         "profile-select" => {
             select(ui, p);
             return Ok(());
@@ -105,7 +149,7 @@ pub fn action(ui: &Recognition, profiles: &Option<Profiles>, key: &str) -> Resul
                 name: ui.get_profile_name().trim().to_owned(),
                 base_url,
                 model,
-                provider: OcrProviderPreset::CustomOpenAi,
+                provider,
                 protocol: OcrProviderProtocol::OpenAiChatCompletions,
                 api_key: (!token.is_empty()).then_some(token),
             })?

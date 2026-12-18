@@ -1,5 +1,5 @@
 import { Glyph, Hud, Handle, Countdown, InputSwitch } from "chrome.slint";
-import { TextEdit, LineEdit, ListView, Slider, CheckBox, ComboBox } from "std-widgets.slint";
+import { ScrollView, TextEdit, LineEdit, ListView, Slider, CheckBox, ComboBox } from "std-widgets.slint";
 export global Brush {
     in-out property<int> tone;
     in-out property<int> weight:3;
@@ -107,6 +107,26 @@ export component Tool inherits Rectangle {
     accessible-action-default=>{if enabled {root.pressed();}}
     caption:=Text {x:root.icon.width>0?22px:0px;width:parent.width - self.x;text:root.label; font-size:13px; color:root.danger?#c83e36:root.active || root.dark?white:#111;horizontal-alignment:center;vertical-alignment:center;}
     hit:=TouchArea {enabled:root.enabled;mouse-cursor:pointer;clicked=>{root.pressed();}}
+}
+component Heading inherits Text {x:0;y:0;height:20px;color:#111;font-weight:650;font-size:13px;vertical-alignment:center;}
+component Hint inherits Text {x:0;y:0;height:18px;color:#606060;font-size:13px;vertical-alignment:center;}
+component Boxed inherits Rectangle {x:0;y:0;width:100%;background:white;border-radius:10px;border-color:#dedede;border-width:1px;}
+component RowLabel inherits Rectangle {
+    in property<string> title;
+    in property<string> hint;
+    in property<bool> last;
+    x:0;y:0;height:69px;width:100%;
+    Heading {x:19px;y:14px;text:root.title;}
+    Hint {x:19px;y:36px;width:parent.width - 265px;overflow:elide;text:root.hint;}
+    if !root.last:Rectangle {height:1px;y:parent.height - 1px;background:#dedede;}
+}
+component PrefSwitch inherits Rectangle {
+    in property<bool> checked;
+    callback toggle();
+    width:36px;height:21px;border-radius:11px;background:checked?#111:#ccc;
+    accessible-role:checkbox;accessible-checked:checked;accessible-action-default=>{root.toggle();}
+    Rectangle {x:root.checked?17px:2px;y:2px;width:17px;height:17px;border-radius:9px;background:white;animate x {duration:110ms;}}
+    TouchArea {mouse-cursor:pointer;clicked=>{root.toggle();}}
 }
 export component Library inherits Window {
     title:root.viewer?root.title-text:Locale.label("kiri   /   素材库","kiri / Library");
@@ -265,9 +285,10 @@ export component Library inherits Window {
         Rectangle {x:179px;y:0;width:1px;height:100%;background:#e9e9e9;}
         Image {x:22px;y:24px;width:28px;height:28px;source:@image-url("brand.png");}
         Text {x:60px;y:22px;height:32px;text:"kiri";font-size:18px;font-weight:600;vertical-alignment:center;color:#0a0a0a;}
+        Rectangle {x:12px;y:parent.height - 67px;width:156px;height:1px;background:#e6e6e6;}
         for im[i] in [@image-url("icons/grid-3x3.svg"),@image-url("icons/scan-text.svg"),@image-url("icons/qr-code.svg"),@image-url("icons/trash-2.svg"),@image-url("icons/sliders-horizontal.svg")]:Rectangle {
             x:12px;y:i==4?root.height - 56px:80px+i*43px;width:156px;height:40px;border-radius:9px;
-            background:root.page==i?#e8e8e8:nav.has-hover?#ededed:transparent;
+            background:root.page==i && i!=4?#e8e8e8:nav.has-hover?#ededed:transparent;
             Image {source:im;x:12px;width:16px;height:16px;colorize:root.page==i?#111:#606060;}
             Text {x:39px;width:112px;text:root.pages[i];font-size:13px;font-weight:550;color:root.page==i?#111:#606060;vertical-alignment:center;overflow:elide;}
             nav:=TouchArea {mouse-cursor:pointer;clicked=>{root.navigate(i);}}
@@ -421,13 +442,24 @@ export component Library inherits Window {
                     }
                     if root.note!="":Text {text:root.note;overflow:elide;color:#47607e;height:24px;}
                     if root.movie && root.can-video && root.section!=6:VerticalLayout {spacing:7px;
-                        timeline:=Rectangle {height:26px;background:#e3eaf4;border-radius:5px;clip:true;
+                        timeline:=Rectangle {height:48px;background:#202020;border-radius:5px;clip:true;
                             for clip[i] in root.clips:Rectangle {
                                 property<bool> current:root.position>=clip.start && root.position<clip.end;
                                 x:timeline.width * clip.offset;width:max(1px,timeline.width*clip.fraction - 2px);
-                                background:drag.pressed?#204fc2:self.current?#3673dd:#627a9b;border-radius:4px;
+                                y:17px;height:30px;
+                                background:drag.pressed?#606060:self.current?#454545:#333;border-width:1px;border-color:self.current?#eee:#555;border-radius:4px;
                                 Text {text:(i+1)+"   ·   "+clip.speed+"×";font-size:12px;color:white;overflow:elide;horizontal-alignment:center;vertical-alignment:center;}
                                 if root.position>=clip.start && root.position<clip.end:Rectangle {x:parent.width * clamp((root.position - clip.start)/max(0.001,clip.end - clip.start),0,1);width:2px;background:white;}
+                                scrub:=TouchArea {
+                                    y:-17px;height:17px;width:parent.width;mouse-cursor:pointer;
+                                    pointer-event(e)=>{if e.button==PointerEventButton.left && (e.kind==PointerEventKind.down || e.kind==PointerEventKind.up){
+                                        root.seek(clip.start+clamp(self.mouse-x/self.width,0,1)*(clip.end - clip.start),e.kind==PointerEventKind.up);
+                                    }}
+                                    moved=>{if self.pressed{root.seek(clip.start+clamp(self.mouse-x/self.width,0,1)*(clip.end - clip.start),false);}}
+                                    for j in max(1,floor(self.width/16px)):Rectangle {
+                                        x:j*16px;width:1px;height:mod(j,5)==0?9px:4px;y:parent.height - self.height - 2px;background:#aaa;
+                                    }
+                                }
                                 drag:=TouchArea {mouse-cursor:grab;
                                     pointer-event(e)=>{if e.kind==PointerEventKind.up && e.button==PointerEventButton.left{
                                         if abs(self.mouse-x - self.pressed-x)<4px {root.seek(clip.start+clamp(self.mouse-x/self.width,0,0.999)*(clip.end - clip.start),true);}
@@ -501,47 +533,173 @@ export component Library inherits Window {
             msg:=Text {text:root.info;color:white;font-size:13px;overflow:elide;horizontal-alignment:center;vertical-alignment:center;}
         }
     }
+    in-out property<int> settings-tab;
+    in-out property<int> recording-key:-1;
+    in property<[string]> profiles;
+    in property<bool> profiles-enabled;
+    in-out property<int> provider-kind:2;
+    in-out property<int> profile-index;
+    in property<int> active-engine;
+    in-out property<string> profile-name;
+    in-out property<string> endpoint;
+    in-out property<string> model-name;
+    in-out property<string> api-key;
+    in property<string> status;
+    in-out property<bool> profile-open;
+    in property<[string]> pretty-keys;
+    private property<bool> folders;
+    private property<bool> extra;
+    private property<[string]> tab-labels:[Locale.label("通用","General"),Locale.label("快捷键","Shortcuts"),Locale.label("文字识别","Text Recognition"),Locale.label("关于","About")];
+    function switch-tab(i:int){
+        root.settings-tab=i;root.folders=false;root.extra=false;root.recording-key=-1;
+        root.profile-open=false;root.api-key="";
+        if i==2 {root.action("profiles-init");}
+    }
+    changed settings=>{self.switch-tab(0);}
     if root.settings:Rectangle {
-        width:min(root.width - 180px,940px);x:180px+(root.width - 180px - self.width)/2;y:0px;height:root.height - 36px;background:white;
+        x:180px;y:0px;width:root.width - 180px;height:root.height - 34px;background:white;
         TouchArea {}
-        VerticalLayout {padding:24px;spacing:10px;alignment:start;
-            HorizontalLayout {height:34px;
-                Text {text:Locale.label("偏好设置","Preferences");font-size:21px;font-weight:700;color:#111;horizontal-stretch:1;}
-                ComboBox {width:184px;model:["简体中文","English","繁體中文","Deutsch","Español","Français","Bahasa Indonesia","Italiano","日本語","한국어","Nederlands","Polski","Português (Brasil)","Русский","ไทย","Türkçe","Українська","Tiếng Việt"];current-index<=>root.language-choice;}
-            }
-            Text {text:Locale.label("全局快捷键    ·    留空即可禁用","Global shortcuts · Leave blank to disable");color:#333;}
-            HorizontalLayout {spacing:12px;
-                VerticalLayout {spacing:4px;Text {text:Locale.label("截图","Screenshot");color:#333;}LineEdit {text<=>root.shortcut;placeholder-text:Locale.label("已禁用","Disabled");}}
-                VerticalLayout {spacing:4px;Text {text:Locale.label("录屏","Record");color:#333;}LineEdit {text<=>root.record-key;placeholder-text:Locale.label("已禁用","Disabled");}}
-                VerticalLayout {spacing:4px;Text {text:Locale.label("文字识别","OCR");color:#333;}LineEdit {text<=>root.ocr-key;placeholder-text:Locale.label("已禁用","Disabled");}}
-            }
-            HorizontalLayout {spacing:12px;
-                VerticalLayout {spacing:4px;Text {text:Locale.label("素材库","Library");color:#333;}LineEdit {text<=>root.library-key;placeholder-text:Locale.label("已禁用","Disabled");}}
-                VerticalLayout {spacing:4px;Text {text:Locale.label("暂停 / 继续","Pause / Resume");color:#333;}LineEdit {text<=>root.pause-key;placeholder-text:Locale.label("已禁用","Disabled");}}
-                VerticalLayout {spacing:4px;Text {text:Locale.label("停止录制","Stop Recording");color:#333;}LineEdit {text<=>root.stop-key;placeholder-text:Locale.label("已禁用","Disabled");}}
+        Text {x:24px;y:20px;height:28px;font-size:20px;font-weight:650;color:#111;text:Locale.label("设置","Settings");vertical-alignment:center;}
+        tabs:=FocusScope {
+            x:16px;y:63px;height:36px;width:parent.width - 32px;
+            key-pressed(e)=>{
+                if e.text==Key.LeftArrow || e.text==Key.RightArrow {root.switch-tab(mod(root.settings-tab+(e.text==Key.LeftArrow?3:1),4));return accept;}
+                if e.text==Key.Home || e.text==Key.End {root.switch-tab(e.text==Key.Home?0:3);return accept;}
+                return reject;
             }
             HorizontalLayout {spacing:12px;alignment:start;
-                CheckBox {text:Locale.label("复制后自动保存到素材库","Save to library after copying");checked<=>root.auto-save;}
-                if root.login-ready:Tool {label:root.login-enabled?Locale.label("关闭登录自启","Disable login launch"):Locale.label("开启登录自启","Start at login");pressed=>{root.action("login");}}
-                if root.login-pending:Tool {label:Locale.label("前往系统批准","Review in Settings");pressed=>{root.action("login-approval");}}
+                for label[i] in root.tab-labels:Rectangle {
+                    width:cap.preferred-width+16px;
+                    background:hit.has-hover?#f7f7f7:transparent;
+                    accessible-role:button;accessible-label:label;
+                    cap:=Text {text:label;font-size:13px;font-weight:i==root.settings-tab?650:450;color:i==root.settings-tab?#111:#606060;vertical-alignment:center;horizontal-alignment:center;}
+                    if i==root.settings-tab:Rectangle {y:parent.height - 1px;height:1px;background:#111;}
+                    hit:=TouchArea {mouse-cursor:pointer;clicked=>{tabs.focus();root.switch-tab(i);}}
+                }
             }
-            if root.mac:HorizontalLayout {height:32px;spacing:8px;alignment:start;
-                CheckBox {text:"Dock 图标";checked<=>root.dock;}
-                CheckBox {text:"本地索引新截图";checked<=>root.index-ocr;}
-                ComboBox {width:114px;model:["全部快捷键","截图","录屏","OCR","素材库","暂停","停止"];current-index<=>root.key-target;}
-                for op in [{k:"mac-authorize",l:"屏幕权限"},{k:"mac-retry-keys",l:"重试快捷键"},{k:"mac-reset-keys",l:"重置快捷键"}]:Tool {label:op.l;pressed=>{root.action(op.k);}}
+        }
+        panel:=Rectangle {x:25px;y:117px;width:min(parent.width - 50px,844px);height:parent.height - 117px;
+            if root.settings-tab==0:Rectangle {
+                Heading {text:root.tab-labels[0];}
+                Boxed {y:30px;height:278px;
+                    RowLabel {title:Locale.label("语言","Language");hint:Locale.label("更改会应用到所有 Kiri 窗口。","Changes apply to all Kiri windows.");}
+                    ComboBox {x:parent.width - 169px;y:19px;width:150px;height:32px;model:["简体中文","English","繁體中文","Deutsch","Español","Français","Bahasa Indonesia","Italiano","日本語","한국어","Nederlands","Polski","Português (Brasil)","Русский","ไทย","Türkçe","Українська","Tiếng Việt"];current-index<=>root.language-choice;selected(v)=>{root.action("apply");}}
+                    RowLabel {y:69px;title:Locale.label("在 Dock 中显示","Show in Dock");hint:Locale.label("隐藏后，可从菜单栏打开 Kiri。","When hidden, open Kiri from the menu bar.");}
+                    PrefSwitch {x:parent.width - 55px;y:93px;checked:root.dock;toggle=>{root.dock=!root.dock;root.action("apply");}}
+                    RowLabel {y:138px;title:Locale.label("登录时启动","Launch at login");hint:Locale.label("在后台启动，不打开素材库。","Start in the background without opening the library.");}
+                    if root.login-ready && !root.login-pending:PrefSwitch {x:parent.width - 55px;y:162px;checked:root.login-enabled;toggle=>{root.action("login");}}
+                    if !root.login-ready || root.login-pending:Tool {x:parent.width - 122px;y:157px;width:104px;label:root.login-pending?"前往系统批准":"重试";pressed=>{root.action(root.login-pending?"login-approval":"settings");}}
+                    RowLabel {y:207px;title:Locale.label("素材库位置","Library location");hint:root.location==""?"默认":root.location;last:true;}
+                    HorizontalLayout {x:parent.width - 228px;y:226px;width:210px;height:32px;alignment:end;spacing:8px;
+                        Tool {label:Locale.label("打开文件夹","Open folder");pressed=>{root.action("mac-folder");}}
+                        Tool {label:Locale.label("更改…","Change…");pressed=>{root.action("migrate");}}
+                    }
+                }
+                if root.extra:Boxed {y:320px;height:136px;
+                    RowLabel {title:"复制后自动保存到素材库";hint:"保留可重新编辑的截图。";}
+                    PrefSwitch {x:parent.width - 55px;y:24px;checked:root.auto-save;toggle=>{root.auto-save=!root.auto-save;root.action("apply");}}
+                    HorizontalLayout {x:16px;y:84px;width:parent.width - 32px;height:32px;alignment:start;spacing:6px;
+                        for item in [{k:"mac-retry",t:"重试"},{k:"mac-locate",t:"重新定位库"},{k:"mac-default",t:"恢复默认路径"},{k:"recover",t:"恢复待入库录屏"},{k:"mac-jobs",t:"录制任务"},{k:"mac-authorize",t:"屏幕权限"}]:Tool {label:item.t;pressed=>{root.action(item.k);}}
+                    }
+                }
+                Glyph {y:root.extra?462px:312px;x:parent.width - 34px;light:true;icon:@image-url("icons/ellipsis.svg");hint:"更多选项";trigger=>{root.extra=!root.extra;}}
             }
-            if root.mac:HorizontalLayout {height:32px;spacing:6px;alignment:start;
-                for op in [{k:"mac-folder",l:"素材目录"},{k:"mac-retry",l:"重试"},{k:"mac-locate",l:"重新定位库"},{k:"mac-default",l:"恢复默认路径"},{k:"mac-jobs",l:"录制任务"},{k:"mac-support",l:"复制诊断"},{k:"mac-logs",l:"诊断目录"},{k:"mac-project",l:"项目"},{k:"mac-releases",l:"版本"}]:Tool {label:op.l;pressed=>{root.action(op.k);}}
+            if root.settings-tab==1:ScrollView {
+                width:100%;height:100%;content-width:self.visible-width;content-height:840px;
+                Heading {text:Locale.label("全局快捷键","Global shortcuts");}
+                Hint {y:22px;text:"Kiri 运行时，在其他应用中也能使用。点击按键即可修改。";}
+                Boxed {y:50px;height:354px;width:panel.width - 15px;
+                    for label[i] in ["截图","录屏","识别文字","显示主窗口","暂停 / 继续录制","停止并保存录制"]:Rectangle {
+                        y:i*59px;height:59px;
+                        Text {x:18px;text:label;font-size:13px;font-weight:600;color:#111;vertical-alignment:center;}
+                        Tool {x:parent.width - 278px;y:13px;width:176px;active:root.recording-key==i;label:root.recording-key==i?"请按下快捷键…":root.pretty-keys.length>i?root.pretty-keys[i]:"未设置";pressed=>{root.recording-key=root.recording-key==i?-1:i;}}
+                        Glyph {x:parent.width - 94px;light:true;icon:@image-url("icons/x.svg");hint:"清除";trigger=>{root.key-target=i+1;root.action("clear-key");}}
+                        Glyph {x:parent.width - 54px;light:true;icon:@image-url("icons/undo-2.svg");hint:"恢复默认";trigger=>{root.key-target=i+1;root.action("reset-key");}}
+                        if i<5:Rectangle {height:1px;y:58px;background:#dedede;}
+                    }
+                }
+                Heading {y:423px;text:"应用内快捷键";}
+                Hint {y:447px;text:"以下快捷键用于 Kiri 内的对应操作，暂不支持修改。";}
+                Rectangle {y:477px;height:1px;background:#dedede;}
+                Heading {y:489px;text:"截图与图片编辑";}
+                for pair[i] in [{t:"选择",k:"V"},{t:"画笔",k:"P"},{t:"矩形",k:"R"},{t:"线条",k:"L"},{t:"箭头",k:"A"},{t:"文字",k:"T"},{t:"标签气泡",k:"B"},{t:"序号标注",k:"N"},{t:"马赛克",k:"M"},{t:"水印",k:"W"},{t:"裁切已保存的图片",k:"C"},{t:"完成截图",k:"Enter"},{t:"撤销",k:"⌘ Z"},{t:"重做",k:"⇧ ⌘ Z"},{t:"删除选中标注",k:"Delete"},{t:"取消截图 / 关闭图片编辑器",k:"Esc"}]:Rectangle {
+                    width:(panel.width - 48px)/2;height:34px;x:mod(i,2)*(self.width+32px);y:519px+floor(i/2)*35px;
+                    Text {text:pair.t;color:#555;font-size:13px;vertical-alignment:center;}
+                    Rectangle {x:parent.width - self.width;width:keycap.preferred-width+12px;height:22px;border-width:1px;border-color:#dedede;border-radius:4px;
+                        keycap:=Text {text:pair.k;color:#444;font-size:12px;horizontal-alignment:center;vertical-alignment:center;}
+                    }
+                }
+                HorizontalLayout {y:802px;height:32px;alignment:start;spacing:8px;
+                    Tool {label:"重试注册";pressed=>{root.key-target=0;root.action("mac-retry-keys");}}
+                    Tool {label:"全部恢复默认";pressed=>{root.key-target=0;root.action("reset-key");}}
+                }
             }
-            Text {text:Locale.label("素材库位置","Library Location");color:#333;}
-            Text {text:root.location;overflow:elide;color:#666;}
-            HorizontalLayout {spacing:8px;alignment:start;
-                Tool {label:Locale.label("恢复待入库录屏","Recover recordings");pressed=>{root.action("recover");}}
-                Tool {label:Locale.label("迁移到文件夹","Move library");pressed=>{root.action("migrate");}}
-                if root.mac:Tool {label:"配置目录";pressed=>{root.action("mac-settings-dir");}}
-                if root.mac:Tool {label:"临时目录";pressed=>{root.action("mac-temp-dir");}}
-                Tool {label:Locale.label("保存设置","Save settings");active:true;pressed=>{root.action("apply");}}
+            if root.settings-tab==2:Rectangle {
+                Boxed {height:70px;
+                    RowLabel {title:"搜索新截图里的文字";hint:"开启后，Kiri 会在本机识别新保存截图中的文字。";last:true;}
+                    PrefSwitch {x:parent.width - 55px;y:24px;checked:root.index-ocr;toggle=>{root.index-ocr=!root.index-ocr;root.action("apply");}}
+                }
+                Heading {y:114px;text:root.tab-labels[2];}
+                Tool {x:parent.width - 116px;width:116px;y:107px;label:"＋ 添加远程配置";pressed=>{root.profile-index=0;root.action("profile-select");root.profile-open=true;}}
+                ScrollView {y:153px;height:min(parent.height - 207px,76px*max(1,root.profiles.length)+2px);content-height:76px*max(1,root.profiles.length);content-width:self.visible-width;
+                    for j in max(root.profiles.length,1):Boxed {
+                        y:j*76px;height:75px;width:panel.width - 14px;
+                        Rectangle {x:18px;width:15px;height:15px;border-radius:8px;border-width:1px;border-color:#111;
+                            if root.active-engine==j:Rectangle {width:7px;height:7px;border-radius:4px;background:#111;}}
+                        Text {x:45px;y:15px;text:j==0?"本地 OCR":root.profiles[j];font-weight:650;color:#111;font-size:13px;}
+                        Hint {x:45px;y:39px;text:j==0?"在本机识别，无需联网。":"远程识别";}
+                        TouchArea {mouse-cursor:pointer;clicked=>{root.profile-index=j;root.action("profile-select");root.action("profile-active");}}
+                        if j>0:Tool {x:parent.width - 83px;width:64px;label:"编辑";pressed=>{root.profile-index=j;root.action("profile-select");root.profile-open=true;}}
+                    }
+                }
+                Hint {y:min(parent.height - 38px,170px+76px*max(1,root.profiles.length));text:"使用远程识别时，每次发送图片前都会请你确认。";}
+            }
+            if root.settings-tab==3:Rectangle {
+                Heading {text:root.tab-labels[3];}
+                Boxed {y:30px;height:92px;
+                    Text {x:20px;y:18px;text:"Kiri Slint";font-size:19px;font-weight:650;color:#111;}
+                    Hint {x:119px;y:23px;text:"版本 v1.7.1";}
+                    Hint {x:20px;y:52px;text:"独立版本，不自动检查上游更新。";}
+                    Tool {x:parent.width - 106px;y:30px;width:88px;label:"查看版本";pressed=>{root.action("mac-releases");}}
+                }
+                HorizontalLayout {x:8px;y:134px;height:32px;spacing:10px;alignment:start;
+                    Tool {icon:@image-url("icons/copy.svg");label:"复制信息";pressed=>{root.action("mac-support");}}
+                    Tool {icon:@image-url("icons/folder.svg");label:"打开文件夹  ⌄";pressed=>{root.folders=!root.folders;}}
+                    Tool {label:"GitHub  ↗";pressed=>{root.action("mac-project");}}
+                }
+                if root.folders:Boxed {x:120px;y:171px;width:178px;height:154px;
+                    for link[i] in [{k:"mac-folder",t:"素材库"},{k:"mac-settings-dir",t:"配置目录"},{k:"mac-temp-dir",t:"临时目录"},{k:"mac-logs",t:"诊断目录"}]:Tool {
+                        x:6px;y:i*37px+6px;width:166px;label:link.t;pressed=>{root.folders=false;root.action(link.k);}
+                    }
+                }
+            }
+        }
+        if root.profile-open:Rectangle {
+            background:#0005;
+            TouchArea {}
+            Boxed {x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:460px;height:502px;
+                VerticalLayout {padding:22px;spacing:6px;
+                    Heading {text:root.profile-index==0?"添加远程配置":"编辑远程配置";}
+                    Hint {text:"Kiri 会将 API 密钥保存到操作系统的安全凭据存储中。";}
+                    Heading {text:"配置名称";}
+                    LineEdit {placeholder-text:"配置名称";text<=>root.profile-name;}
+                    Heading {text:"服务商";}
+                    ComboBox {model:["阿里云百炼","OpenAI","自定义 OpenAI 兼容接口"];current-index<=>root.provider-kind;selected(v)=>{root.action("profile-preset");}}
+                    Heading {text:"基础 URL";}
+                    LineEdit {placeholder-text:"API 地址";text<=>root.endpoint;}
+                    Hint {text:"Kiri 会自动追加 /chat/completions。";}
+                    Heading {text:"模型";}
+                    LineEdit {placeholder-text:"模型";text<=>root.model-name;}
+                    Heading {text:"API 密钥";}
+                    LineEdit {placeholder-text:root.profile-index==0?"API 密钥":"留空保留原密钥";text<=>root.api-key;input-type:password;}
+                    Hint {text:root.status;overflow:elide;}
+                    HorizontalLayout {height:32px;spacing:8px;
+                        if root.profile-index>0:Tool {label:"删除";danger:true;pressed=>{root.action("profile-delete");}}
+                        Rectangle {horizontal-stretch:1;}
+                        Tool {label:"取消";pressed=>{root.api-key="";root.profile-open=false;}}
+                        Tool {label:"保存";active:true;pressed=>{root.action("profile-save");}}
+                    }
+                }
             }
         }
     }
@@ -674,6 +832,11 @@ export component Photo inherits Window {
     in-out property<int> old-index;
     in-out property<string> replacement;
     in-out property<int> tool:11;
+    in property<int> selected-id:-1;
+    in property<float> sx;
+    in property<float> sy;
+    in property<float> sw;
+    in property<float> sh;
     in-out property<string> content;
     private property<float> zoom:1;
     private property<float> fit:min(1,stage.width/1px / max(1,picture.width),stage.height/1px / max(1,picture.height));
@@ -688,6 +851,7 @@ export component Photo inherits Window {
             if e.modifiers.control && e.text=="s" {root.action("save");return accept;}
             if e.text==Key.Escape || (e.modifiers.control && e.text=="w"){root.action("cancel");return accept;}
             if e.modifiers.control && e.text=="c" {root.action("copy");return accept;}
+            if (e.text==Key.Delete || e.text==Key.Backspace) && root.tool==11 {root.action("delete-selected");return accept;}
             if e.text=="v" {root.tool=11;return accept;}
             if e.text=="r" {root.tool=0;return accept;}
             if e.text=="a" {root.tool=1;return accept;}
@@ -722,6 +886,7 @@ export component Photo inherits Window {
             Glyph {icon:@image-url("icons/undo-2.svg");hint:"撤销";enabled:!root.busy;trigger=>{root.action("undo");}}
             Glyph {icon:@image-url("icons/redo-2.svg");hint:"重做";enabled:!root.busy;trigger=>{root.action("redo");}}
             Rectangle {horizontal-stretch:1;}
+            Glyph {icon:@image-url("icons/trash-2.svg");hint:"删除选中标注";enabled:!root.busy && root.tool==11 && root.selected-id>=0;trigger=>{root.action("delete-selected");}}
             Glyph {icon:@image-url("icons/qr-code.svg");hint:"扫描二维码";enabled:!root.busy;trigger=>{root.action("editor-qr");}}
             Glyph {icon:@image-url("icons/scan-text.svg");hint:"识别文字";enabled:!root.busy;trigger=>{root.action("editor-ocr");}}
             Glyph {icon:@image-url("icons/copy.svg");hint:"复制";enabled:!root.busy;trigger=>{root.action("copy");}}
@@ -750,6 +915,12 @@ export component Photo inherits Window {
                     x:(view.content-width - self.width)/2;
                     y:(view.content-height - self.height)/2;
                     Image {width:100%;height:100%;source:root.picture;image-fit:fill;}
+                    if root.tool==11 && root.selected-id>=0:Rectangle {
+                        x:root.sx*parent.width+(drag.pressed?drag.mouse-x - drag.pressed-x:0px) - 3px;
+                        y:root.sy*parent.height+(drag.pressed?drag.mouse-y - drag.pressed-y:0px) - 3px;
+                        width:root.sw*parent.width+6px;height:root.sh*parent.height+6px;
+                        border-width:1px;border-color:#49a5ff;background:#49a5ff12;
+                    }
                     if drag.pressed && root.tool!=11:Rectangle {
                         x:min(drag.pressed-x,drag.mouse-x);y:min(drag.pressed-y,drag.mouse-y);
                         width:abs(drag.pressed-x - drag.mouse-x);height:abs(drag.pressed-y - drag.mouse-y);
@@ -758,11 +929,11 @@ export component Photo inherits Window {
                     drag:=TouchArea {
                         enabled:!root.busy;mouse-cursor:root.tool==11?grab:crosshair;
                         pointer-event(e)=>{
-                            if root.tool!=11 && e.button==PointerEventButton.left && (e.kind==PointerEventKind.down || e.kind==PointerEventKind.up){
-                                root.draw(e.kind==PointerEventKind.down?1:2,self.mouse-x/self.width,self.mouse-y/self.height);
+                            if e.button==PointerEventButton.left && (e.kind==PointerEventKind.down || e.kind==PointerEventKind.up){
+                                photo-keys.focus();root.draw(e.kind==PointerEventKind.down?1:2,self.mouse-x/self.width,self.mouse-y/self.height);
                             }
                         }
-                        moved=>{if self.pressed && root.tool==11{
+                        moved=>{if self.pressed && root.tool==11 && root.selected-id<0{
                             view.content-x=clamp(view.content-x+self.mouse-x - self.pressed-x,view.width - view.content-width,0px);
                             view.content-y=clamp(view.content-y+self.mouse-y - self.pressed-y,view.height - view.content-height,0px);
                         }else if self.pressed && (root.tool==3 || root.tool==4 || root.tool==5){root.draw(0,self.mouse-x/self.width,self.mouse-y/self.height);}}
@@ -801,6 +972,7 @@ export component Recognition inherits Window {
     in property<bool> can-reselect;
     in property<bool> profiles-enabled;
     in property<[string]> profiles;
+    in-out property<int> provider-kind:2;
     in-out property<int> profile-index;
     in-out property<string> profile-name;
     in property<bool> running;
