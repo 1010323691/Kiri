@@ -240,7 +240,7 @@ function windowHandler(filename, name, overrides = {}) {
   assert.ok(handler);
   const calls = [];
   const action = name => () => calls.push(name);
-  const context = { isTextComposition, document: { querySelector: () => null }, completionLock: { locked: false },
+  const context = { isTextComposition, frameLoaded: true, document: { querySelector: () => null }, completionLock: { locked: false },
     colorPicker: { onCopyKeyDown: () => false },
     qrRequestRef: { current: null }, readOnlyRef: { current: false }, closeQr: action("closeQr"),
     phaseRef: { current: "annotating" }, tool: "select",
@@ -371,6 +371,16 @@ test("capture-phase Escape ends a floating drag while preserving canvas text foc
     component.unmount(); host.cleanup(); assert.equal(host.listeners.length, 0);
   }
 });
+test("native handoff queues Enter while the editor image loads", () => {
+  const queuedEnter = { current: false };
+  const { run, calls } = windowHandler("OverlayWindow.tsx", "onKeyDown", {
+    frameLoaded: false, queuedEnter, window: { location: { search: "?region=50,50,500,300" } },
+  });
+  run(key({ target: {}, key: "Enter" }));
+  assert.equal(queuedEnter.current, true);
+  assert.deepEqual(calls, []);
+});
+
 for (const [file, name, ordinaryKey, expected] of [
   ["OverlayWindow.tsx", "onEscape", "Escape", "cancel"],
   ["OverlayWindow.tsx", "onKeyDown", "Enter", "complete"],

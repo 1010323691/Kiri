@@ -7,7 +7,7 @@
 static bool kiri_startup_supported(void) {
     NSBundle *bundle = NSBundle.mainBundle;
     return [bundle.bundleURL.pathExtension isEqualToString:@"app"]
-        && [bundle.bundleIdentifier isEqualToString:@"io.yuxino.kiri"];
+        && [bundle.bundleIdentifier isEqualToString:@"io.github.gao1010323691.kirislint"];
 }
 
 // Keep native SMAppService status values; -1 is unavailable and -2 is failure.

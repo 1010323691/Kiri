@@ -7,7 +7,7 @@ const source = 'import React from "react";\n' + readFileSync(new URL("../src/set
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const pending = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const state = (status, revision = 1, extra = {}) => ({
-  status, revision, available: true, canConfigure: false, appId: "io.yuxino.kiri",
+  status, revision, available: true, canConfigure: false, appId: "io.github.gao1010323691.kirislint",
   bindings: ["capture", "pause-resume", "stop"].map((id) => ({ id, trigger: null })), ...extra,
 });
 function harness(initial, overrides = {}) {
@@ -92,9 +92,9 @@ test("native shortcut path remains separate and packaging matches the portal app
   const config = JSON.parse(root("src-tauri/tauri.conf.json"));
   const linux = JSON.parse(root("src-tauri/tauri.linux.conf.json"));
   const file = linux.bundle.linux.deb.files[`/usr/share/applications/${config.identifier}.desktop`];
-  assert.equal(file, "linux/io.yuxino.kiri.desktop");
+  assert.equal(file, "linux/io.github.gao1010323691.kirislint.desktop");
   assert.match(root(`src-tauri/${file}`), /^NoDisplay=true$/m);
-  assert.match(root(`src-tauri/${file}`), /^Exec=kiri$/m);
+  assert.match(root(`src-tauri/${file}`), /^Exec=kiri-slint$/m);
 });
 
 test("hiding the resident library cancels pending setup without cancelling on portal focus transfer", () => {

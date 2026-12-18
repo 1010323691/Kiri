@@ -115,6 +115,9 @@ fn attach_space_parent(
         parent.setHasShadow(false);
         parent.setIgnoresMouseEvents(true);
         parent.setHidesOnDeactivate(false);
+        if window.label() == "overlay" {
+            parent.setAnimationBehavior(objc2_app_kit::NSWindowAnimationBehavior::None);
+        }
         SPACE_PARENTS.with_borrow_mut(|parents| parents.insert(id, parent.clone()));
         parent
     });
@@ -158,6 +161,10 @@ fn apply_transient_window_policy(
     ns_window: &NSWindow,
     policy: TransientWindowPolicy,
 ) {
+    // A capture must disappear immediately, without AppKit's close animation.
+    if window.label() == "overlay" {
+        ns_window.setAnimationBehavior(objc2_app_kit::NSWindowAnimationBehavior::None);
+    }
     ns_window.setCollectionBehavior(transient_window_behavior(
         ns_window.collectionBehavior(),
         policy,

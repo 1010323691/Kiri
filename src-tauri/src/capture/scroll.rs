@@ -165,6 +165,7 @@ mod tests {
     use super::*;
     fn display() -> CapturedDisplay {
         CapturedDisplay {
+            rgba: None,
             png_data: Arc::from([]),
             pixel_width: 3000,
             pixel_height: 2000,

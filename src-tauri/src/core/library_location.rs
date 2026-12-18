@@ -80,6 +80,7 @@ struct LibraryMarker {
 }
 
 pub struct LibraryContext {
+    deferred: bool,
     root: PathBuf,
     default_root: PathBuf,
     config_path: PathBuf,
@@ -106,6 +107,20 @@ pub struct PreparedLibraryLocation {
 }
 
 impl LibraryContext {
+    // Delay index loading until first access under the library lock.
+    pub fn resident(default_root: PathBuf, config_dir: PathBuf) -> Result<Self> {
+        let config_path = config_dir.join(LOCATION_CONFIG_FILENAME);
+        if let Some(stored) = read_location_config(&config_path)? {
+            validate_stored_location(&stored)?;
+            return Ok(Self {
+                deferred: true, root: stored.root, default_root, config_path,
+                library_id: stored.library_id, generation: stored.generation,
+                library: None, availability: LibraryAvailability::Unavailable,
+            });
+        }
+        Self::open(default_root, config_dir)
+    }
+
     pub fn open(default_root: PathBuf, config_dir: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&config_dir)?;
         let config_path = config_dir.join(LOCATION_CONFIG_FILENAME);
@@ -143,6 +158,7 @@ impl LibraryContext {
                     LibraryAvailability::Unavailable
                 };
                 Ok(Self {
+                    deferred: false,
                     root: stored.root,
                     default_root,
                     config_path,
@@ -177,6 +193,7 @@ impl LibraryContext {
                 write_marker(&default_root, library_id, generation)?;
                 persist_location_config(&config_path, &default_root, library_id, generation)?;
                 Ok(Self {
+                    deferred: false,
                     root: default_root.clone(),
                     default_root,
                     config_path,
@@ -296,6 +313,7 @@ impl LibraryContext {
     }
 
     pub fn begin_locating(&mut self) -> Result<()> {
+        self.refresh_ready_state();
         if self.availability == LibraryAvailability::Migrating {
             return Err(LibraryLocationError::Migrating);
         }
@@ -360,6 +378,9 @@ impl LibraryContext {
     }
 
     fn refresh_ready_state(&mut self) {
+        if std::mem::take(&mut self.deferred) {
+            let _ = self.retry();
+        }
         if self.availability == LibraryAvailability::Ready
             && (self.generation.is_nil()
                 || validate_marker_identity(&self.root, self.library_id, self.generation).is_err()
@@ -1428,4 +1449,21 @@ mod tests {
             Err(LibraryLocationError::LibraryGenerationMismatch)
         ));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn resident_open_defers_existing_index_and_rechecks_identity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let config = tmp.path().join("config");
+    let original = LibraryContext::open(root.clone(), config.clone()).unwrap();
+    let mut resident = LibraryContext::resident(root.clone(), config.clone()).unwrap();
+    assert!(resident.library.is_none());
+    assert_eq!(resident.expected_library_id(), original.expected_library_id());
+    assert!(resident.library().is_ok());
+    let mut another = LibraryContext::resident(root.clone(), config).unwrap();
+    std::fs::rename(&root, tmp.path().join("removed")).unwrap();
+    assert!(another.library().is_err());
+    assert!(!root.exists());
 }

@@ -1,0 +1,225 @@
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <AVFoundation/AVFoundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <unistd.h>
+
+// These waits run exclusively on the session thread. No callback owns Rust memory.
+static BOOL waitFor(dispatch_semaphore_t event, int seconds) {
+    return dispatch_semaphore_wait(event,dispatch_time(DISPATCH_TIME_NOW,(int64_t)seconds*NSEC_PER_SEC)) == 0;
+}
+static BOOL unchanged(CGDirectDisplayID display,int w,int h) {
+    CGDisplayModeRef mode=CGDisplayCopyDisplayMode(display);
+    if (!mode) return NO;
+    BOOL match=CGDisplayIsActive(display) && (size_t)w==CGDisplayModeGetPixelWidth(mode) && (size_t)h==CGDisplayModeGetPixelHeight(mode);
+    CGDisplayModeRelease(mode);
+    return match;
+}
+API_AVAILABLE(macos(14.0))
+@interface KiriRegion : NSObject
+@property(nonatomic,strong) SCContentFilter *filter;
+@property(nonatomic,strong) SCStreamConfiguration *config;
+@property CGDirectDisplayID display;
+@property int width,height;
+@end
+@implementation KiriRegion
+@end
+void *kiri_region(CGDirectDisplayID display,int w,int h,int x,int y,int width,int height) {
+    @autoreleasepool {
+        if (@available(macOS 14.0,*)) {
+#ifdef KIRI_PROBE
+            if (!display) display=CGMainDisplayID();
+#endif
+            if (!unchanged(display,w,h) || !CGPreflightScreenCaptureAccess()) {fprintf(stderr,"mode=%d capture=%d\n",unchanged(display,w,h),CGPreflightScreenCaptureAccess());return NULL;}
+            dispatch_semaphore_t done=dispatch_semaphore_create(0);
+            __block KiriRegion *region=nil;
+            [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES completionHandler:^(SCShareableContent *content,NSError *__unused error){
+                NSMutableArray *excluded=[NSMutableArray array];
+                for (SCRunningApplication *app in content.applications)
+                    if (app.processID==getpid()) [excluded addObject:app];
+                if (!excluded.count) fprintf(stderr,"no own application in display list\n");
+                for (SCDisplay *screen in content.displays) {
+                    if (screen.displayID!=display || !excluded.count) continue;
+                    region=[KiriRegion new];
+                    region.display=display; region.width=w; region.height=h;
+                    region.filter=[[SCContentFilter alloc] initWithDisplay:screen excludingApplications:excluded exceptingWindows:@[]];
+                    SCStreamConfiguration *cfg=[SCStreamConfiguration new];
+                    CGFloat sx=(CGFloat)screen.width/w, sy=(CGFloat)screen.height/h;
+                    cfg.sourceRect=CGRectMake(x*sx,y*sy,width*sx,height*sy);
+                    cfg.width=width; cfg.height=height;
+                    cfg.showsCursor=NO;
+                    region.config=cfg;
+                    break;
+                }
+                dispatch_semaphore_signal(done);
+            }];
+            if (waitFor(done,4)) return (__bridge_retained void *)region;
+        }
+        return NULL;
+    }
+}
+void kiri_region_drop(void *handle) { if (handle) CFRelease(handle); }
+bool kiri_scroll_frame(void *handle,void *buffer,size_t length) {
+    @autoreleasepool {
+        if (@available(macOS 14.0,*)) {
+            KiriRegion *r=(__bridge KiriRegion *)handle;
+            if (!unchanged(r.display,r.width,r.height)) return false;
+            size_t w=r.config.width,h=r.config.height;
+            if (length!=w*h*4) return false;
+            dispatch_semaphore_t done=dispatch_semaphore_create(0);
+            __block id result=nil;
+            [SCScreenshotManager captureImageWithFilter:r.filter configuration:r.config completionHandler:^(CGImageRef frame,NSError *__unused error){
+                if (frame) result=(__bridge id)frame;
+                dispatch_semaphore_signal(done);
+            }];
+            if (!waitFor(done,3) || !result) return false;
+            CGImageRef frame=(__bridge CGImageRef)result;
+            if (CGImageGetWidth(frame)!=w || CGImageGetHeight(frame)!=h) return false;
+            CGColorSpaceRef rgb=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            CGContextRef ctx=CGBitmapContextCreate(buffer,w,h,8,w*4,rgb,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
+            CGColorSpaceRelease(rgb);
+            if (!ctx) return false;
+            CGContextDrawImage(ctx,CGRectMake(0,0,w,h),frame);
+            CGContextRelease(ctx);
+            return true;
+        }
+        return false;
+    }
+}
+API_AVAILABLE(macos(15.0))
+@interface KiriRecorder : NSObject<SCRecordingOutputDelegate,SCStreamDelegate>
+@property(nonatomic,strong) SCStream *stream;
+@property(nonatomic,strong) dispatch_semaphore_t ready,finished;
+@property(atomic) BOOL failed,ended;
+@end
+@implementation KiriRecorder
+-(void)recordingOutputDidStartRecording:(SCRecordingOutput *)output {
+    dispatch_semaphore_signal(self.ready);
+}
+-(void)recordingOutputDidFinishRecording:(SCRecordingOutput *)output {
+    self.ended=YES;
+    dispatch_semaphore_signal(self.finished);
+}
+-(void)fail {
+    self.failed=YES;
+    dispatch_semaphore_signal(self.ready);
+    dispatch_semaphore_signal(self.finished);
+}
+-(void)recordingOutput:(SCRecordingOutput *)output didFailWithError:(NSError *)error { [self fail]; }
+-(void)stream:(SCStream *)stream didStopWithError:(NSError *)error { [self fail]; }
+@end
+void *kiri_record_begin(void *handle,const char *filename,bool system,bool mic,bool cursor,bool clicks,const char *uid) {
+    @autoreleasepool {
+        if (@available(macOS 15.0,*)) {
+            KiriRegion *r=(__bridge KiriRegion *)handle;
+            if (!unchanged(r.display,r.width,r.height)) return NULL;
+            if (mic) {
+                dispatch_semaphore_t permission=dispatch_semaphore_create(0);
+                __block BOOL allowed=NO;
+                [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted){
+                    allowed=granted;
+                    dispatch_semaphore_signal(permission);
+                }];
+                if (!waitFor(permission,30) || !allowed) return NULL;
+            }
+            SCStreamConfiguration *cfg=r.config;
+            if(mic && uid && *uid){
+                NSString *deviceID=[NSString stringWithUTF8String:uid];
+                AVCaptureDevice *device=[AVCaptureDevice deviceWithUniqueID:deviceID];
+                if (!device.connected || ![device hasMediaType:AVMediaTypeAudio]) return NULL;
+                cfg.microphoneCaptureDeviceID=deviceID;
+            }
+            cfg.showMouseClicks=clicks;
+            if (clicks) cfg.pixelFormat=kCVPixelFormatType_32BGRA;
+            cfg.showsCursor=cursor; cfg.capturesAudio=system; cfg.captureMicrophone=mic;
+            cfg.excludesCurrentProcessAudio=YES;
+            cfg.minimumFrameInterval=CMTimeMake(1,60);
+            SCRecordingOutputConfiguration *out=[SCRecordingOutputConfiguration new];
+            out.outputURL=[NSURL fileURLWithPath:[NSString stringWithUTF8String:filename]];
+            out.outputFileType=AVFileTypeMPEG4;
+            out.videoCodecType=AVVideoCodecTypeH264;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
+            if (@available(macOS 27.0,*)) out.mixesAudioWithMicrophone=system && mic;
+#endif
+            KiriRecorder *rec=[KiriRecorder new];
+            rec.ready=dispatch_semaphore_create(0); rec.finished=dispatch_semaphore_create(0);
+            rec.stream=[[SCStream alloc] initWithFilter:r.filter configuration:cfg delegate:rec];
+            SCRecordingOutput *output=[[SCRecordingOutput alloc] initWithConfiguration:out delegate:rec];
+            if (![rec.stream addRecordingOutput:output error:NULL]) return NULL;
+            [rec.stream startCaptureWithCompletionHandler:^(NSError *error){if(error) [rec fail];}];
+            if (waitFor(rec.ready,8) && !rec.failed) return (__bridge_retained void *)rec;
+            [rec.stream stopCaptureWithCompletionHandler:nil];
+        }
+        return NULL;
+    }
+}
+bool kiri_record_active(void *handle) {
+    if (@available(macOS 15.0,*)) {
+        KiriRecorder *rec=(__bridge KiriRecorder *)handle;
+        return !rec.failed && !rec.ended;
+    }
+    return false;
+}
+bool kiri_record_end(void *handle) {
+    @autoreleasepool {
+        if (@available(macOS 15.0,*)) {
+            KiriRecorder *rec=(__bridge_transfer KiriRecorder *)handle;
+            [rec.stream stopCaptureWithCompletionHandler:^(NSError *error){ if(error && !rec.ended) [rec fail]; }];
+            return waitFor(rec.finished,20) && rec.ended && !rec.failed;
+        }
+        return false;
+    }
+}
+
+// Metering is only started by an explicit button. Discard all samples after
+// reading their level. The serial owner stops the input before capture starts.
+@interface KiriMeter : NSObject<AVCaptureAudioDataOutputSampleBufferDelegate>
+@property(nonatomic,strong) AVCaptureSession *session;
+@property(atomic) float level;
+@end
+@implementation KiriMeter
+-(void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)buffer fromConnection:(AVCaptureConnection *)connection {
+    AVCaptureAudioChannel *channel=connection.audioChannels.firstObject;
+    self.level=channel ? MAX(0,MIN(1,(channel.averagePowerLevel+60)/60)) : 0;
+}
+@end
+char *kiri_inputs(void){
+    @autoreleasepool{
+        NSMutableArray *items=[NSMutableArray array];
+        if (@available(macOS 14.0,*)) for (AVCaptureDevice *d in [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:@[AVCaptureDeviceTypeMicrophone,AVCaptureDeviceTypeExternal] mediaType:AVMediaTypeAudio position:AVCaptureDevicePositionUnspecified].devices)
+            if (d.connected) [items addObject:@[d.uniqueID,d.localizedName]];
+        NSData *data=[NSJSONSerialization dataWithJSONObject:items options:0 error:nil];
+        return data ? strndup(data.bytes,data.length) : NULL;
+    }
+}
+void kiri_free_inputs(char *v){ free(v); }
+void *kiri_meter_begin(const char *uid){
+    @autoreleasepool{
+        dispatch_semaphore_t done=dispatch_semaphore_create(0);
+        __block BOOL allowed=NO;
+        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted){
+            allowed=granted; dispatch_semaphore_signal(done);
+        }];
+        if(!waitFor(done,30) || !allowed) return NULL;
+        AVCaptureDevice *d=*uid ? [AVCaptureDevice deviceWithUniqueID:[NSString stringWithUTF8String:uid]] : [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeAudio];
+        if (!d || !d.connected || ![d hasMediaType:AVMediaTypeAudio]) return NULL;
+        AVCaptureDeviceInput *input=[AVCaptureDeviceInput deviceInputWithDevice:d error:nil];
+        KiriMeter *m=[KiriMeter new];
+        m.session=[AVCaptureSession new];
+        if(!input || ![m.session canAddInput:input]) return NULL;
+        [m.session addInput:input];
+        AVCaptureAudioDataOutput *out=[AVCaptureAudioDataOutput new];
+        if(![m.session canAddOutput:out]) return NULL;
+        [m.session addOutput:out];
+        [out setSampleBufferDelegate:m queue:dispatch_queue_create("kiri.input-level",DISPATCH_QUEUE_SERIAL)];
+        [m.session startRunning];
+        if (!m.session.running) return NULL;
+        return (__bridge_retained void *)m;
+    }
+}
+float kiri_meter_read(void *meter){
+    KiriMeter *m=(__bridge KiriMeter *)meter;
+    return m.session.running ? m.level : -1;
+}
+void kiri_meter_stop(void *meter){
+    @autoreleasepool{KiriMeter *m=CFBridgingRelease(meter); [m.session stopRunning];}
+}

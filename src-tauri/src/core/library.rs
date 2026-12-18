@@ -231,10 +231,9 @@ impl AssetLibrary {
         })
     }
 
-    /// Mirrors `AssetLibrary.defaultRootURL()`: `~/Library/Application
-    /// Support/kiri` on macOS, `%APPDATA%/kiri` on Windows.
+    /// The fork never automatically opens the upstream installation’s library.
     pub fn default_root_url() -> Option<PathBuf> {
-        dirs::data_dir().map(|dir| dir.join("kiri"))
+        dirs::data_dir().map(|dir| dir.join("KiriSlint"))
     }
 
     /// Revalidates the on-disk library boundary after startup. Custom-library
@@ -534,7 +533,7 @@ impl AssetLibrary {
         self.commit_ocr_text(id, next_text, original)
     }
 
-    pub(crate) fn replace_ocr_recognition(
+    pub fn replace_ocr_recognition(
         &mut self,
         id: &uuid::Uuid,
         expected_revision: Option<uuid::Uuid>,
@@ -566,7 +565,7 @@ impl AssetLibrary {
         Ok(self.asset_by_id(id).expect("updated OCR asset remains present").clone())
     }
 
-    pub(crate) fn index_screenshot_text(
+    pub fn index_screenshot_text(
         &mut self,
         id: &uuid::Uuid,
         expected_revision: Option<uuid::Uuid>,
@@ -1894,14 +1893,14 @@ fn asset_file_availability(path: &Path) -> AssetAvailability {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ReplacementFileProof {
+pub struct ReplacementFileProof {
     kind: CaptureKind,
     extension: &'static str,
     byte_len: u64,
     sha256: [u8; 32],
 }
 
-pub(crate) fn replacement_file_proof(path: &Path, asset: &CaptureAsset) -> Result<ReplacementFileProof> {
+pub fn replacement_file_proof(path: &Path, asset: &CaptureAsset) -> Result<ReplacementFileProof> {
     ensure_regular_file(path)?;
     let expected_extension = replacement_file_extension(asset)?;
     if !path

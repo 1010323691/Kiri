@@ -147,6 +147,9 @@ function windowCandidate(
 
 export function OverlayWindow() {
   const [context, setContext] = useState<CaptureContextDto | null>(null);
+  const [frameLoaded, setFrameLoaded] = useState(false);
+  const queuedEnter = useRef(false);
+  const handoffSent = useRef(false);
   const [frozenSrc, setFrozenSrc] = useState<string>("");
   const [phase, setPhase] = useState<Phase>("mode-select");
   const [mode, setMode] = useState<Mode>("screenshot");
@@ -244,6 +247,17 @@ export function OverlayWindow() {
         modeRef.current = initialMode;
         setMode(initialMode);
         setContext(ctx);
+        const region = new URLSearchParams(window.location.search).get("region");
+        if (region && initialMode === "screenshot") {
+          const [x, y, width, height] = region.split(",").map(Number);
+          if (x >= 0 && y >= 0 && width > 0 && height > 0 &&
+              x + width <= ctx.displayWidth + 0.01 && y + height <= ctx.displayHeight + 0.01) {
+            selectionRef.current = { x, y, width, height };
+            setSelection(selectionRef.current);
+            phaseRef.current = "selecting";
+            setPhase("selecting");
+          }
+        }
       })
       .catch((error) => {
         void invoke("log_frontend_error", {
@@ -268,11 +282,8 @@ export function OverlayWindow() {
       })
       .then((blob) => {
         if (disposed) return;
-        const img = new Image();
-        img.onerror = () => abortOverlay("overlay could not decode the frozen capture");
         frozenBlobUrl = URL.createObjectURL(blob);
-        img.src = frozenBlobUrl;
-        setFrozenSrc(img.src);
+        setFrozenSrc(frozenBlobUrl);
       })
       .catch((error) =>
         abortOverlay(`overlay could not load the frozen capture: ${String(error)}`),
@@ -621,6 +632,24 @@ export function OverlayWindow() {
     [],
   );
 
+  // Keep the WebView transparent until the actual DOM image has decoded.
+  // Allow a paint with the selection, canvas and measured toolbar before
+  // retiring the native window. A stale reply cannot dismiss a new capture.
+  useLayoutEffect(() => {
+    if (!frameLoaded || !context || handoffSent.current) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        handoffSent.current = true;
+        void invoke<string | null>("capture_editor_painted", { captureId: context.captureId })
+          .then(action => {
+            if (action === "cancel") cancel();
+            else if ((action === "done" || queuedEnter.current) && selectionRef.current) void complete();
+          }).catch(error => reportFrontend(`overlay handoff failed: ${String(error)}`));
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [frameLoaded, context, cancel, complete]);
+
   // Fields and active HUD gestures own Escape before the capture does.
   useEffect(() => {
     const onEscape = (e: KeyboardEvent) => {
@@ -681,6 +710,11 @@ export function OverlayWindow() {
       if (e.key === "Enter" || e.key === "Return") {
         // Holding Enter after a text editor closes must not also finish capture.
         if (e.repeat) return;
+        if (!frameLoaded && new URLSearchParams(window.location.search).has("region")) {
+          e.preventDefault();
+          queuedEnter.current = true;
+          return;
+        }
         const ph = phaseRef.current;
         if (ph === "ocr-consent") {
           // Privacy default: Return never sends an image to a remote provider.
@@ -747,7 +781,7 @@ export function OverlayWindow() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [complete, completionLock, recognizePreparedLocal, runOcr, colorPicker.onCopyKeyDown]);
+  }, [frameLoaded, complete, completionLock, recognizePreparedLocal, runOcr, colorPicker.onCopyKeyDown]);
 
   const phaseRef = useRef<Phase>("mode-select");
   phaseRef.current = phase;
@@ -993,6 +1027,7 @@ export function OverlayWindow() {
         // full-screen WebView allocation differs from the captured display.
         width: bounds.width,
         height: bounds.height,
+        visibility: frameLoaded ? "visible" : "hidden",
         // While the frozen capture is still loading, stay translucent so the
         // live screen shows through; the window becomes opaque once the
         // frozen image is ready (mirroring the original's freeze behavior).
@@ -1068,6 +1103,8 @@ export function OverlayWindow() {
         <img
           ref={imageRef}
           src={frozenSrc}
+          onLoad={() => setFrameLoaded(true)}
+          onError={() => cancel()}
           alt=""
           draggable={false}
           style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }}
@@ -1087,7 +1124,7 @@ export function OverlayWindow() {
           }}
         />
       )}
-      {/* Hover dim (spec: hover dims to 0.34, selection dims to 0.48) */}
+      {/* Hover dim (spec: hover dims to 0.34, selection matches Slint #0007) */}
       {activeDimRect && (
         <div style={{ position: "absolute", inset: 0, pointerEvents: "none" }}>
           <div
@@ -1097,7 +1134,7 @@ export function OverlayWindow() {
               top: activeDimRect.y,
               width: activeDimRect.width,
               height: activeDimRect.height,
-              boxShadow: "0 0 0 9999px rgba(0,0,0," + (displayRect ? "0.48" : "0.34") + ")",
+              boxShadow: "0 0 0 9999px rgba(0,0,0," + (displayRect ? "0.466667" : "0.34") + ")",
             }}
           />
         </div>

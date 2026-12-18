@@ -1,0 +1,25 @@
+[package]
+name = "kiri-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+log = "0.4"
+sys-locale = "0.3"
+thiserror = "2"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+image = { version = "0.25", default-features = false, features = ["png", "gif", "jpeg", "webp"] }
+dirs = "6"
+sha2 = "0.10"
+tempfile = "3"
+quircs = "0.10.3"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Storage_FileSystem","Win32_System_Threading"] }

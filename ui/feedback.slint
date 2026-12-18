@@ -1,0 +1,65 @@
+import {Locale,Tool} from "library.slint";
+export component ConfirmWindow inherits Window {
+    no-frame:true; always-on-top:true; background:transparent;
+    width:340px;height:164px;
+    in property<string> message;
+    in property<string> title-text;
+    in property<string> accept-text;
+    callback decide(bool);
+    forward-focus:keys;
+    keys:=FocusScope {
+        key-pressed(e)=>{if e.text==Key.Escape {root.decide(false);return accept;}return reject;}
+        Rectangle {background:white;border-radius:14px;border-color:#dedede;border-width:1px;
+            VerticalLayout {padding:20px;spacing:10px;
+                Text {text:root.title-text;color:#111;font-size:16px;font-weight:650;}
+                Text {text:root.message;color:#606060;font-size:13px;wrap:word-wrap;vertical-stretch:1;}
+                HorizontalLayout {spacing:8px;height:32px;alignment:end;
+                    Tool {label:Locale.label("取消","Cancel");pressed=>{root.decide(false);}}
+                    Rectangle {width:max(92px,cap.preferred-width + 22px);border-radius:8px;background:ok.has-hover?#b82222:#dc2626;
+                        accessible-role:button;accessible-label:root.accept-text;accessible-action-default=>{root.decide(true);}
+                        cap:=Text {text:root.accept-text;font-size:13px;color:white;horizontal-alignment:center;vertical-alignment:center;}
+                        ok:=TouchArea {mouse-cursor:pointer;clicked=>{root.decide(true);}}
+                    }
+                }
+            }
+        }
+    }
+}
+export component ToastWindow inherits Window {
+    no-frame:true;always-on-top:true;background:transparent;
+    in property<bool> undo;
+    in property<bool> pending;
+    width:360px;height:undo?60px:124px;
+    in property<image> preview;
+    in property<string> detail;
+    callback action(string);
+    out property<bool> hovered:area.has-hover;
+    area:=TouchArea {
+        if root.undo:Rectangle {
+            x:6px;y:6px;width:348px;height:48px;background:white;border-radius:12px;border-color:#dedede;border-width:1px;
+            Text {x:14px;text:Locale.label("已移入回收站","Moved to Trash");font-size:13px;color:#111;vertical-alignment:center;}
+            Tool {x:266px;width:72px;label:Locale.label("撤销","Undo");enabled:!root.pending;pressed=>{root.action("undo");}}
+        }
+        if !root.undo:Rectangle {x:6px;y:6px;width:348px;height:112px;background:white;border-width:1px;border-color:#dedede;border-radius:14px;
+            Rectangle {x:10px;width:92px;height:92px;background:#ededed;border-radius:8px;clip:true;
+                Image {width:100%;height:100%;source:root.preview;image-fit:contain;}
+                TouchArea {mouse-cursor:pointer;clicked=>{root.action("open");}}
+            }
+            Text {x:116px;y:15px;text:Locale.label("截图已保存","Screenshot saved");font-weight:650;font-size:14px;color:#111;}
+            Text {x:116px;y:39px;text:Locale.label("已复制到剪贴板","Copied to clipboard");color:#606060;font-size:12px;}
+            HorizontalLayout {x:116px;y:65px;width:222px;alignment:start;spacing:5px;height:32px;
+                for item[i] in [{i:@image-url("icons/copy.svg"),k:"copy",t:Locale.label("再次复制","Copy")},{i:@image-url("icons/pin.svg"),k:"pin",t:Locale.label("置顶","Pin")},{i:@image-url("icons/trash-2.svg"),k:"trash",t:Locale.label("回收站","Trash")}]:Rectangle {
+                    width:i==0?82px:i==1?50px:72px;height:32px;background:tap.has-hover?#ddd:#ededed;border-width:1px;border-color:#dedede;border-radius:9px;
+                    HorizontalLayout {alignment:center;spacing:3px;padding-top:10px;padding-bottom:10px;
+                        Image {source:item.i;colorize:#111;width:12px;height:12px;}
+                        Text {text:item.t;color:#111;font-size:11px;font-weight:600;vertical-alignment:center;}
+                    }
+                    tap:=TouchArea {mouse-cursor:pointer;clicked=>{root.action(item.k);}}
+                }
+            }
+            if root.hovered:TouchArea {x:312px;y:5px;width:30px;height:30px;mouse-cursor:pointer;clicked=>{root.action("close");}
+                Image {width:15px;height:15px;source:@image-url("icons/x.svg");colorize:#606060;}
+            }
+        }
+    }
+}

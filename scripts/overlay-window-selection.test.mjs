@@ -34,7 +34,7 @@ class OverlayTarget {
 // the selection state, geometry, phase changes and rendered outlines stay real.
 async function overlay(t, { windowRects = [floating, normal, background], scale = 2,
   devicePixelRatio = scale, width = 1512, height = 982, scrollingCapture = true, expectedCancellations = 0,
-  canvasActions = {} } = {}) {
+  regionQuery = "", canvasActions = {} } = {}) {
   const errors = [];
   const scrollStarts = [];
   const confirmations = [];
@@ -43,7 +43,7 @@ async function overlay(t, { windowRects = [floating, normal, background], scale 
     pixelWidth: Math.round(width * scale), pixelHeight: Math.round(height * scale),
     windowRects, sourceApplication: "selection-test" };
   const harness = createLibraryHarness({}, source, {
-    search: "?window=overlay&captureToken=0123456789abcdef0123456789abcdef",
+    search: "?window=overlay&captureToken=0123456789abcdef0123456789abcdef" + regionQuery,
     attachRef(node) {
       if (node.type === "annotation-canvas") node.props.ref.current = {
         commitTextEditing: () => true, finishAppearanceAdjustment() {}, clearSelection() {},
@@ -358,4 +358,10 @@ test("an unsupported desktop keeps scrolling unavailable without starting a capt
   h.toolbar().props.onScrollCapture();
   await settleRequests();
   assert.equal(h.scrollStarts.length, 0);
+});
+
+test("native handoff restores the region and leaves the toolbar adjustable", async t => {
+  const h = await overlay(t, {regionQuery: "&region=10.5,20.5,180,112.5"});
+  assert.deepEqual({...h.region()}, {x:10.5, y:20.5, width:180, height:112.5});
+  assert.equal(h.toolbar().props.canSetSize, true);
 });

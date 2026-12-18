@@ -6,9 +6,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)"
-BUILD_APP="${KIRI_BUILD_APP:-$PROJECT_DIR/src-tauri/target/release/bundle/macos/kiri.app}"
-INSTALL_APP="${KIRI_INSTALL_PATH:-/Applications/Kiri.app}"
-EXPECTED_IDENTIFIER="io.yuxino.kiri"
+BUILD_APP="${KIRI_BUILD_APP:-$PROJECT_DIR/src-tauri/target/release/bundle/macos/Kiri Slint.app}"
+INSTALL_APP="${KIRI_INSTALL_PATH:-/Applications/Kiri Slint.app}"
+EXPECTED_IDENTIFIER="io.github.gao1010323691.kirislint"
 
 case "$INSTALL_APP" in
   /*/*.app) ;;
@@ -91,8 +91,15 @@ EOF
   fi
 fi
 
-running_pids="$(/usr/bin/pgrep -U "$(/usr/bin/id -u)" -x kiri || true)"
-if [[ -n "$running_pids" ]]; then
+running_pids="$(/usr/bin/pgrep -U "$(/usr/bin/id -u)" -x kiri-slint || true)"
+# A signed probe may be staged alongside the installed product. Only allow
+# a fresh, disposable destination under the project's test output directory.
+if [[ "$install_parent" =~ ^"$PROJECT_DIR"/target/diagnostics/probe-[a-zA-Z0-9]{6}$ &&
+      "$install_name" == "Kiri Slint.app" && ! -e "$INSTALL_APP" &&
+      -n "${KIRI_BUILD_APP:-}" && "${KIRI_INSTALL_PROBE:-}" == 1 ]]; then
+  verify_kiri_app "/Applications/Kiri Slint.app"
+  [[ "$(designated_requirement "/Applications/Kiri Slint.app")" == "$new_requirement" ]] || exit 1
+elif [[ -n "$running_pids" ]]; then
   echo "install-app: quit every running Kiri copy before installing (PID ${running_pids//$'\n'/, })" >&2
   exit 1
 fi

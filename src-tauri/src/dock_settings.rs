@@ -11,7 +11,7 @@ struct Preference {
 
 impl Default for Preference {
     fn default() -> Self {
-        Self { visible: true }
+        Self { visible: false }
     }
 }
 
@@ -246,10 +246,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_or_invalid_preference_preserves_the_visible_default() {
+    fn missing_or_invalid_preference_preserves_the_tray_default() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("dock-visibility.json");
-        assert!(load_at(&path));
+        assert!(!load_at(&path));
         for invalid in [
             "broken",
             "{}",
@@ -257,7 +257,7 @@ mod tests {
             "{\"visible\":\"false\"}",
         ] {
             std::fs::write(&path, invalid).unwrap();
-            assert!(load_at(&path));
+            assert!(!load_at(&path));
         }
     }
 

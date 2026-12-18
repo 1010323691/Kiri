@@ -3280,6 +3280,7 @@ dependencies = [
  "gtk",
  "image",
  "keyring",
+ "kiri-frame",
  "libpulse-binding",
  "log",
  "minisign-verify",
@@ -3325,6 +3326,14 @@ dependencies = [
  "x11rb",
  "xcap",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "kiri-frame"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

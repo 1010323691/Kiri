@@ -1,3 +1,14 @@
+# Kiri Slint
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev/)
+
+此分支以托盘模式启动。框选后按 Enter 快速复制并保存，按 E 打开完整工具栏。
+[原生截图引擎、测试与兼容模式](native-capture/README.md)
+
+下方为上游 Kiri 文档。上游下载链接不包含此分支的 Slint 引擎。
+
+---
+
 <div align="center">
   <img src="src-tauri/icons/128x128.png" width="96" alt="Kiri">
   <h1>Kiri</h1>

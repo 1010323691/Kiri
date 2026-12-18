@@ -675,8 +675,18 @@ pub fn capture_active_display() -> Result<CapturedDisplay> {
     }
     let image = receive_screenshot_callback(&rx, SCREENSHOT_CALLBACK_TIMEOUT)?;
 
-    let (png_data, pixel_width, pixel_height) = cgimage_to_png(&image)?;
+    let (rgba, png_data, pixel_width, pixel_height) = match frozen_rgba(&image) {
+        Some(frame) => {
+            let (w,h) = frame.dimensions();
+            (Some(Arc::new(frame)), Vec::new(), i64::from(w), i64::from(h))
+        }
+        None => {
+            let (png,w,h) = cgimage_to_png(&image)?;
+            (None,png,w,h)
+        }
+    };
     Ok(CapturedDisplay {
+        rgba,
         png_data: png_data.into(),
         pixel_width,
         pixel_height,
@@ -865,7 +875,7 @@ impl MacRecordingSession {
             });
 
             let delegate = KiriStreamDelegate::with_state(state);
-            let queue = dispatch2::DispatchQueue::new("io.yuxino.kiri.stream", None);
+            let queue = dispatch2::DispatchQueue::new("io.github.gao1010323691.kirislint.stream", None);
 
             let delegate_ref: &KiriStreamDelegate = &delegate;
             let stream = unsafe {
@@ -1758,7 +1768,7 @@ pub(crate) fn start_scroll_source(
                 stopped: std::sync::atomic::AtomicBool::new(false),
             });
             let delegate = KiriScrollStreamDelegate::with_state(Arc::clone(&state));
-            let queue = dispatch2::DispatchQueue::new("io.yuxino.kiri.scroll", None);
+            let queue = dispatch2::DispatchQueue::new("io.github.gao1010323691.kirislint.scroll", None);
             let output: &ProtocolObject<dyn SCStreamOutput> = ProtocolObject::from_ref(&*delegate);
             let stream = unsafe {
                 SCStream::initWithFilter_configuration_delegate(
@@ -1872,4 +1882,17 @@ pub(crate) fn start_scroll_source(
             bail!("Scrolling capture startup timed out.")
         }
     }
+}
+
+fn frozen_rgba(image: &CGImage) -> Option<image::RgbaImage> {
+    use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, kCGColorSpaceSRGB};
+    let (w,h) = (CGImage::width(Some(image)), CGImage::height(Some(image)));
+    if w.checked_mul(h)? > 67_108_864 || w == 0 || h == 0 { return None; }
+    let mut frame = image::RgbaImage::new(w as u32,h as u32);
+    // Opaque screen, sRGB, premultiplied alpha last. The context never outlives the buffer.
+    let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))?;
+    let context = unsafe { CGBitmapContextCreate(frame.as_mut_ptr().cast(), w,h,8,w*4,Some(&space),1) }?;
+    CGContext::draw_image(Some(&context), CGRect::new(CGPoint::new(0.,0.), CGSize::new(w as f64,h as f64)), Some(image));
+    drop(context);
+    Some(frame)
 }

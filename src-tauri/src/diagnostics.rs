@@ -110,7 +110,7 @@ fn init_windows_logger() {
 
 #[cfg(windows)]
 pub(crate) fn windows_log_dir() -> Option<PathBuf> {
-    dirs::data_local_dir().map(|dir| dir.join("io.yuxino.kiri").join("logs"))
+    dirs::data_local_dir().map(|dir| dir.join("io.github.gao1010323691.kirislint").join("logs"))
 }
 
 #[cfg(windows)]

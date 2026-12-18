@@ -4,6 +4,7 @@
 #![allow(non_upper_case_globals)]
 
 mod capture;
+mod fast_capture;
 mod commands;
 mod batch_export;
 mod core;
@@ -62,7 +63,6 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             log::info!(
                 "[single-instance] reopen requested args={} cwd_present={}",
@@ -119,9 +119,7 @@ pub fn run() {
             log::info!("[app] setup beginning");
             let dock_visible = dock_settings::load(app.handle());
             app.manage(dock_settings::DockSettings::new(dock_visible));
-            // Keep the regular-app default, or restore an explicit tray-only
-            // preference before opening windows. Showing capture/auxiliary
-            // windows never overrides this choice.
+            // Default to the tray. Respect a previously selected Dock preference.
             #[cfg(target_os = "macos")]
             {
                 app.set_activation_policy(if dock_visible {
@@ -148,10 +146,12 @@ pub fn run() {
                 shortcut_settings::load(app.handle()),
             ));
             let launch_args = std::env::args().collect::<Vec<_>>();
+            let mut opened_library = false;
             if desktop_launch_opens_library(&launch_args)
                 && !startup_settings::is_autostart_launch(&launch_args)
             {
                 show_library_window(app.handle(), "startup").map_err(anyhow::Error::msg)?;
+                opened_library = true;
             }
 
             // A conflicting system-wide shortcut must not prevent Kiri from
@@ -160,7 +160,8 @@ pub fn run() {
             shortcut_settings::register_all(app.handle());
             portal_shortcuts::init(app.handle());
             install_tray(app.handle())?;
-            handle_desktop_action(app.handle(), &launch_args);
+            fast_capture::warm();
+            if !opened_library { handle_desktop_action(app.handle(), &launch_args); }
             log::info!("[app] setup complete");
             Ok(())
         })
@@ -250,6 +251,7 @@ pub fn run() {
             commands::list_assets,
             commands::get_asset,
             commands::get_library_status,
+            state::take_pending_recovery,
             startup_settings::get_startup_settings,
             startup_settings::set_startup_enabled,
             startup_settings::open_system_startup_settings,
@@ -294,6 +296,7 @@ pub fn run() {
             commands::paste_clipboard_image,
             commands::start_capture,
             commands::authorize_screenshot,
+            commands::capture_editor_painted,
             commands::cancel_capture,
             commands::prepare_capture_annotation,
             commands::confirm_capture,
@@ -370,13 +373,15 @@ pub fn run() {
             commands::get_annotation_appearance,
             commands::set_annotation_appearance,
             updates::open_release_page,
-            updates::download_app_update,
-            updates::install_app_update,
+
             updates::is_portable_build,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = &event {
+                api.prevent_exit();
+            }
             if matches!(&event, tauri::RunEvent::Exit) {
                 #[cfg(target_os = "linux")]
                 if let Some(server) = app.try_state::<media_playback::MediaPlaybackServer>() {
@@ -597,14 +602,7 @@ fn desktop_scroll_action(args: &[String]) -> Option<DesktopScrollAction> {
 fn desktop_launch_opens_library(args: &[String]) -> bool {
     !startup_settings::has_autostart_arg(args)
         && desktop_scroll_action(args).is_none()
-        && !matches!(
-            desktop_shortcut_action(args),
-            Some(
-                shortcut_settings::ShortcutAction::Capture
-                    | shortcut_settings::ShortcutAction::Record
-                    | shortcut_settings::ShortcutAction::Ocr
-            )
-        )
+        && matches!(desktop_shortcut_action(args), Some(shortcut_settings::ShortcutAction::Library))
 }
 
 fn desktop_shortcut_action(args: &[String]) -> Option<shortcut_settings::ShortcutAction> {
@@ -1254,9 +1252,9 @@ mod tests {
         assert!(!super::desktop_launch_opens_library(&[
             "kiri".into(), "--library".into(), "--finish-scroll-capture".into(),
         ]));
-        assert!(super::desktop_launch_opens_library(&["kiri".into()]));
+        assert!(!super::desktop_launch_opens_library(&["kiri".into()]));
         assert!(super::desktop_launch_opens_library(&["kiri".into(), "--library".into()]));
-        assert!(super::desktop_launch_opens_library(&["kiri".into(), "--unknown".into()]));
+        assert!(!super::desktop_launch_opens_library(&["kiri".into(), "--unknown".into()]));
     }
 
     #[test]

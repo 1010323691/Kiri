@@ -30,7 +30,6 @@ use super::x11_geometry::{
     logical_offset, logical_origin, monitor_at_point, monitor_for_output, PhysicalMonitorBounds,
 };
 use super::{CapturedDisplay, DisplayIdentity, PlatformRecorder, VideoFrameSender};
-use image::ImageEncoder;
 
 /// Hard upper bound on how long a single portal round-trip may take.
 const PORTAL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -143,18 +142,6 @@ fn capture_x11_display() -> Result<CapturedDisplay> {
     }
     let scale = f64::from(monitor.scale_factor().unwrap_or(1.0)).max(1.0);
     let (x, y) = (bounds.x, bounds.y);
-    let mut png = Vec::new();
-    image::codecs::png::PngEncoder::new_with_quality(
-        &mut png,
-        image::codecs::png::CompressionType::Fast,
-        image::codecs::png::FilterType::Adaptive,
-    )
-    .write_image(
-        image.as_raw(),
-        width,
-        height,
-        image::ExtendedColorType::Rgba8,
-    )?;
     let frame = Rect::new(
         logical_origin(x, scale),
         logical_origin(y, scale),
@@ -180,7 +167,8 @@ fn capture_x11_display() -> Result<CapturedDisplay> {
         })
         .collect();
     Ok(CapturedDisplay {
-        png_data: png.into(),
+        rgba: Some(Arc::new(image)),
+        png_data: Default::default(),
         pixel_width: i64::from(width),
         pixel_height: i64::from(height),
         screen_frame: frame,
@@ -265,6 +253,7 @@ fn capture_active_display_inner() -> Result<CapturedDisplay> {
     );
 
     Ok(CapturedDisplay {
+        rgba: Some(Arc::new(image.into_rgba8())),
         png_data: Arc::<[u8]>::from(png_bytes.into_boxed_slice()),
         pixel_width,
         pixel_height,
@@ -379,7 +368,7 @@ fn capture_portal_png() -> Result<Vec<u8>> {
     // ashpd caches its DBus connection globally. Its socket reader must remain
     // alive between screenshots and ScreenCast sessions, so both use Tauri's
     // process-lifetime runtime from their dedicated blocking worker threads.
-    let uri = tauri::async_runtime::block_on(request_portal_screenshot())?;
+    let uri = portal_runtime()?.block_on(request_portal_screenshot())?;
 
     let path = portal_uri_to_path(&uri)?;
     let file = std::fs::File::open(&path).map_err(|error| {
@@ -899,7 +888,7 @@ fn run_screencast_session(
     stop_flag: Arc<AtomicBool>,
 ) -> Result<()> {
     // Share the same long-lived ashpd executor as the Screenshot portal.
-    tauri::async_runtime::block_on(crate::linux_media::run_pipewire_region_capture(
+    portal_runtime()?.block_on(crate::linux_media::run_pipewire_region_capture(
         display,
         region,
         backing_scale,
@@ -1123,4 +1112,9 @@ pub(crate) fn start_scroll_source(
         done,
         worker: Some(worker),
     }))
+}
+
+// Portal calls run on capture workers, independent of any GUI host runtime.
+fn portal_runtime() -> anyhow::Result<tokio::runtime::Runtime> {
+    Ok(tokio::runtime::Builder::new_current_thread().enable_all().build()?)
 }

@@ -142,9 +142,9 @@ function App() {
 function render() {
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <React.Suspense fallback={null}>
-      <App />
-    </React.Suspense>
+    {/* The overlay already has a native backdrop. Suspending at the root
+        avoids React throttling the reveal after committing an empty fallback. */}
+    {kind === "overlay" ? <App /> : <React.Suspense fallback={null}><App /></React.Suspense>}
   </React.StrictMode>,
 );
 }

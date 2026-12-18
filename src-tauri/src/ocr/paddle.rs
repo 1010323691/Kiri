@@ -10,14 +10,22 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 use tempfile::{Builder, NamedTempFile};
 
-pub(super) fn recognize(directory: &Path, png: &[u8]) -> Result<String> {
+pub fn recognize(directory: &Path, png: &[u8]) -> Result<String> {
+    recognize_cancellable(directory, png, &std::sync::atomic::AtomicBool::new(false))
+}
+
+pub(super) fn recognize_cancellable(
+    directory: &Path,
+    png: &[u8],
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<String> {
     // Windows keeps the engine beside the models. Unix installs that same
     // pinned binary as kiri-ocr-engine; kiri-ocr is only the public command.
     #[cfg(windows)]
     let executable = directory.join("nbocr.exe");
     #[cfg(unix)]
     let executable = std::env::current_exe()?.with_file_name("kiri-ocr-engine");
-    run(&executable, directory, png)
+    run_cancellable(&executable, directory, png, cancel)
 }
 
 #[cfg(windows)]
@@ -88,7 +96,19 @@ fn private_model_directory(directory: &Path) -> Result<tempfile::TempDir> {
     Ok(private)
 }
 
+#[cfg(test)]
 fn run(executable: &Path, directory: &Path, png: &[u8]) -> Result<String> {
+    run_cancellable(executable, directory, png, &std::sync::atomic::AtomicBool::new(false))
+}
+
+fn run_cancellable(
+    executable: &Path,
+    directory: &Path,
+    png: &[u8],
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<String> {
+    use std::sync::atomic::Ordering;
+    ensure!(!cancel.load(Ordering::Acquire), "OCR cancelled");
     ensure!(executable.is_file(), "Local model is unavailable");
     #[cfg(windows)]
     let _model_files = open_model_files(directory)?;
@@ -139,9 +159,15 @@ fn run(executable: &Path, directory: &Path, png: &[u8]) -> Result<String> {
     }
     // JSON includes bounding boxes as well as the recognized text.
     const MAX_OUTPUT_BYTES: u64 = 8 * 1024 * 1024;
+    ensure!(!cancel.load(Ordering::Acquire), "OCR cancelled");
     let mut child = command.spawn()?;
     let start = Instant::now();
     loop {
+        if cancel.load(Ordering::Acquire) {
+            let _ = child.kill();
+            child.wait()?;
+            return Err(anyhow!("OCR cancelled"));
+        }
         let status = match child.try_wait() {
             Ok(Some(status)) => status,
             Ok(None) if start.elapsed() < Duration::from_secs(60) => {
@@ -234,6 +260,13 @@ mod tests {
         std::env::var_os("KIRI_TEST_PADDLE_OCR_MODELS")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| executable.parent().unwrap().to_owned())
+    }
+
+    #[test]
+    fn cancellation_before_launch_does_not_require_an_engine() {
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let result = run_cancellable(Path::new("absent"), Path::new("absent"), &[], &cancel);
+        assert_eq!(result.unwrap_err().to_string(), "OCR cancelled");
     }
 
     #[test]
@@ -359,6 +392,37 @@ mod tests {
                 }).1;
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellation_reaps_running_helper() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let temp = tempfile::tempdir().unwrap();
+        for name in MODEL_FILES {
+            std::fs::write(temp.path().join(name), b"fixture").unwrap();
+        }
+        let executable = temp.path().join("test-engine");
+        let marker = temp.path().join("started");
+        std::fs::write(
+            &executable,
+            b"#!/bin/sh\necho $$ > \"$(dirname \"$0\")/started\"\nexec sleep 10\n",
+        ).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cancel = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let task = scope.spawn(|| run_cancellable(&executable, temp.path(), b"image", &cancel));
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !marker.is_file() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            cancel.store(true, Ordering::Release);
+            assert_eq!(task.join().unwrap().unwrap_err().to_string(), "OCR cancelled");
+            let pid = std::fs::read_to_string(&marker).unwrap();
+            let status = Command::new("ps").args(["-p", pid.trim(), "-o", "pid="]).output().unwrap();
+            assert!(status.stdout.is_empty());
+        });
     }
 
     #[test]

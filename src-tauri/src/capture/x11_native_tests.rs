@@ -5,6 +5,7 @@ use x11rb::wrapper::ConnectionExt as _;
 #[test]
 fn x11_overlay_uses_gtk_device_scale_without_changing_native_identity() {
     let mut display = CapturedDisplay {
+        rgba: None,
         png_data: Arc::from([]),
         pixel_width: 1920,
         pixel_height: 1080,
@@ -91,7 +92,7 @@ fn x11_native_capture_uses_physical_pointer() {
     assert_eq!(display.display_id, bounds.outputs[0]);
     assert_eq!(display.pixel_width, i64::from(bounds.width));
     assert_eq!(display.pixel_height, i64::from(bounds.height));
-    let image = image::load_from_memory(&display.png_data).unwrap();
+    let image = display.rgba.as_ref().unwrap();
     assert_eq!(image.width(), bounds.width);
     assert_eq!(image.height(), bounds.height);
     let identity = display.display_identity.clone().unwrap();

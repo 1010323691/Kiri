@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=kiri
+Name=Kiri Slint
 Comment=A fast, local-first capture workspace
-Exec=kiri
-Icon=kiri
+Exec=kiri-slint
+Icon=kiri-slint
 Terminal=false
 Categories=Utility;Graphics;
 # The public launcher remains kiri.desktop. This matching reverse-DNS entry

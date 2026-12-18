@@ -4,7 +4,6 @@
   "description": "Signed updater access for the library Settings view only",
   "windows": ["library"],
   "permissions": [
-    "updater:allow-check",
     "process:allow-restart"
   ]
 }

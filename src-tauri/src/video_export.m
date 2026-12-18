@@ -37,6 +37,170 @@ static CIImage *KiriPlacedAnnotation(CIImage *image, KiriVideoAnnotation annotat
     return [image imageByApplyingTransform:CGAffineTransformMakeTranslation(rect.origin.x, rect.origin.y)];
 }
 
+// Preview and export use the same source clock, layer ordering and Core Image filters.
+static CIImage *KiriComposite(CIImage *image, double sourceTime, const KiriVideoEffect *effects,
+    size_t effectCount, const KiriVideoAnnotation *annotations, size_t annotationCount,
+    NSArray<CIImage *> *annotationImages, const size_t *order, size_t orderCount) {
+    CGRect extent = image.extent;
+    // CI coordinates are bottom-left; UI rectangles are normalized top-left.
+    // Visit one layer at a time in the explicit timeline order.
+    for (size_t position = 0; position < orderCount; position++) {
+        size_t item = order[position];
+    for (size_t index = item; index < MIN(item + 1, annotationCount); index++) {
+        KiriVideoAnnotation annotation = annotations[index];
+        if (annotation.kind == 0 || sourceTime < annotation.start || sourceTime >= annotation.end) continue;
+        CIImage *mask = KiriPlacedAnnotation(annotationImages[index], annotation, extent);
+        CIImage *transparent = [[CIImage imageWithColor:[CIColor colorWithRed:0 green:0 blue:0 alpha:0]] imageByCroppingToRect:extent];
+        mask = [mask imageByCompositingOverImage:transparent];
+        double amount = MAX(1, annotation.amount * extent.size.width);
+        NSString *filter = annotation.kind == 1 ? @"CIPixellate" : @"CIGaussianBlur";
+        NSString *parameter = annotation.kind == 1 ? kCIInputScaleKey : kCIInputRadiusKey;
+        CIImage *processed = [[[image imageByClampingToExtent] imageByApplyingFilter:filter
+            withInputParameters:@{parameter: @(amount)}] imageByCroppingToRect:extent];
+        image = [processed imageByApplyingFilter:@"CIBlendWithAlphaMask" withInputParameters:@{
+            kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: mask}];
+    }
+    for (size_t index = item; index < MIN(item + 1, annotationCount); index++) {
+        KiriVideoAnnotation annotation = annotations[index];
+        if (annotation.kind != 0 || sourceTime < annotation.start || sourceTime >= annotation.end) continue;
+        CIImage *overlay = KiriPlacedAnnotation(annotationImages[index], annotation, extent);
+        image = [overlay imageByCompositingOverImage:image];
+    }
+    for (size_t index = item >= annotationCount ? item - annotationCount : effectCount; index < effectCount && index == item - annotationCount; index++) {
+        KiriVideoEffect effect = effects[index];
+        if (effect.kind != 1 || sourceTime < effect.start || sourceTime >= effect.end) continue;
+        CGRect mask = CGRectMake(extent.origin.x + effect.x * extent.size.width,
+            extent.origin.y + (1 - effect.y - effect.height) * extent.size.height,
+            effect.width * extent.size.width, effect.height * extent.size.height);
+        if (effect.maskStyle == 0) {
+            CIColor *color = [CIColor colorWithRed:((effect.color >> 16) & 255) / 255.0
+                green:((effect.color >> 8) & 255) / 255.0 blue:(effect.color & 255) / 255.0 alpha:1];
+            CIImage *cover = [[CIImage imageWithColor:color] imageByCroppingToRect:CGRectIntegral(mask)];
+            image = [cover imageByCompositingOverImage:image];
+        } else {
+            double amount = effect.maskStyle == 1
+                ? MAX(1, extent.size.width * (0.003 + 0.027 * effect.strength))
+                : MAX(2, extent.size.width * (0.005 + 0.045 * effect.strength));
+            NSString *filter = effect.maskStyle == 1 ? @"CIGaussianBlur" : @"CIPixellate";
+            NSString *parameter = effect.maskStyle == 1 ? kCIInputRadiusKey : kCIInputScaleKey;
+            CIImage *processed = [[image imageByClampingToExtent] imageByApplyingFilter:filter
+                withInputParameters:@{parameter: @(amount)}];
+            processed = [processed imageByCroppingToRect:CGRectIntegral(mask)];
+            image = [processed imageByCompositingOverImage:image];
+        }
+    }
+    for (size_t index = item >= annotationCount ? item - annotationCount : effectCount; index < effectCount && index == item - annotationCount; index++) {
+        KiriVideoEffect effect = effects[index];
+        if (effect.kind != 2 || sourceTime < effect.start || sourceTime >= effect.end) continue;
+        CGRect focus = CGRectIntegral(CGRectMake(extent.origin.x + effect.x * extent.size.width,
+            extent.origin.y + (1 - effect.y - effect.height) * extent.size.height,
+            effect.width * extent.size.width, effect.height * extent.size.height));
+        CIImage *original = [image imageByCroppingToRect:focus];
+        CIImage *shade = [[CIImage imageWithColor:[CIColor colorWithRed:0 green:0 blue:0 alpha:effect.strength]] imageByCroppingToRect:extent];
+        image = [original imageByCompositingOverImage:[shade imageByCompositingOverImage:image]];
+    }
+    for (size_t index = item >= annotationCount ? item - annotationCount : effectCount; index < effectCount && index == item - annotationCount; index++) {
+        KiriVideoEffect effect = effects[index];
+        if (effect.kind != 0 || sourceTime < effect.start || sourceTime >= effect.end) continue;
+        double ease = 1;
+        double ramp = MIN(effect.transition, (effect.end - effect.start) / 2);
+        if (ramp > 0) {
+            double progress = MIN(MIN(1, MAX(0, (sourceTime - effect.start) / ramp)),
+                MIN(1, MAX(0, (effect.end - sourceTime) / ramp)));
+            ease = progress * progress * (3 - 2 * progress);
+        }
+        double x = effect.x * ease, y = effect.y * ease;
+        double cropWidth = 1 + (effect.width - 1) * ease;
+        double cropHeight = 1 + (effect.height - 1) * ease;
+        CGRect crop = CGRectMake(extent.origin.x + x * extent.size.width,
+            extent.origin.y + (1 - y - cropHeight) * extent.size.height,
+            cropWidth * extent.size.width, cropHeight * extent.size.height);
+        image = [image imageByCroppingToRect:crop];
+        image = [image imageByApplyingTransform:CGAffineTransformMakeTranslation(-crop.origin.x, -crop.origin.y)];
+        image = [image imageByApplyingTransform:CGAffineTransformMakeScale(extent.size.width / crop.size.width, extent.size.height / crop.size.height)];
+        image = [image imageByApplyingTransform:CGAffineTransformMakeTranslation(extent.origin.x, extent.origin.y)];
+    }
+    for (size_t index = item >= annotationCount ? item - annotationCount : effectCount; index < effectCount && index == item - annotationCount; index++) {
+        KiriVideoEffect effect = effects[index];
+        if (sourceTime < effect.start || sourceTime >= effect.end) continue;
+        if (effect.kind == 3) {
+            double padding = effect.strength * 0.25;
+            double scale = MIN((1 - 2 * padding) / effect.width, (1 - 2 * padding) / effect.height);
+            CGRect crop = CGRectMake(extent.origin.x + effect.x * extent.size.width,
+                extent.origin.y + (1 - effect.y - effect.height) * extent.size.height,
+                effect.width * extent.size.width, effect.height * extent.size.height);
+            CIImage *content = [[image imageByCroppingToRect:crop] imageByApplyingTransform:CGAffineTransformMakeTranslation(-crop.origin.x, -crop.origin.y)];
+            content = [content imageByApplyingTransform:CGAffineTransformMakeScale(scale, scale)];
+            content = [content imageByApplyingTransform:CGAffineTransformMakeTranslation(extent.origin.x + (extent.size.width - crop.size.width * scale) / 2,
+                extent.origin.y + (extent.size.height - crop.size.height * scale) / 2)];
+            CIColor *color = [CIColor colorWithRed:((effect.color >> 16) & 255) / 255.0
+                green:((effect.color >> 8) & 255) / 255.0 blue:(effect.color & 255) / 255.0 alpha:1];
+            image = [content imageByCompositingOverImage:[[CIImage imageWithColor:color] imageByCroppingToRect:extent]];
+        }
+    }
+    for (size_t index = item >= annotationCount ? item - annotationCount : effectCount; index < effectCount && index == item - annotationCount; index++) {
+        KiriVideoEffect effect = effects[index];
+        if (effect.kind != 4 || sourceTime < effect.start || sourceTime >= effect.end) continue;
+        double ramp = MIN(effect.transition, (effect.end - effect.start) / 2);
+        double progress = ramp > 0 ? MIN(MIN(1, MAX(0, (sourceTime - effect.start) / ramp)), MIN(1, MAX(0, (effect.end - sourceTime) / ramp))) : 1;
+        double alpha = 1 - progress * progress * (3 - 2 * progress);
+        CIColor *color = [CIColor colorWithRed:((effect.color >> 16) & 255) / 255.0
+            green:((effect.color >> 8) & 255) / 255.0 blue:(effect.color & 255) / 255.0 alpha:alpha];
+        image = [[[CIImage imageWithColor:color] imageByCroppingToRect:extent] imageByCompositingOverImage:image];
+    }
+    }
+    image = [image imageByCroppingToRect:extent];
+    return image;
+}
+
+static CIImage *KiriLayerImage(KiriVideoAnnotation annotation) {
+    NSData *data = [NSData dataWithBytes:annotation.pixels length:(size_t)annotation.pixelWidth * annotation.pixelHeight * 4];
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
+    CGColorSpaceRef colorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef cgImage = CGImageCreate(annotation.pixelWidth, annotation.pixelHeight, 8, 32,
+        annotation.pixelWidth * 4, colorSpace, kCGImageAlphaLast | kCGBitmapByteOrderDefault,
+        provider, NULL, false, kCGRenderingIntentDefault);
+    CIImage *image = cgImage ? [CIImage imageWithCGImage:cgImage] : nil;
+    if (cgImage) CGImageRelease(cgImage);
+    CGColorSpaceRelease(colorSpace);
+    CGDataProviderRelease(provider);
+    return image;
+}
+
+#ifdef KIRI_SLINT
+// The AVFoundation request block can outlive both the Rust call and its player.
+// Copy all inputs before the first request. No decoded frames enter Rust.
+AVVideoComposition *kiri_preview_composition(AVAsset *asset,const KiriVideoEffect *effects,
+                                             size_t count,const KiriVideoAnnotation *items,
+                                             size_t len,const size_t *order) {
+    if (!asset || !(count+len) || count>128 || len>128 || !effects || !items || !order) return nil;
+    NSMutableArray<CIImage *> *pictures = [NSMutableArray arrayWithCapacity:len];
+    NSMutableData *storage = [NSMutableData dataWithLength:len*sizeof(*items)];
+    KiriVideoAnnotation *descriptors = storage.mutableBytes;
+    for (size_t i=0; i<len; i++) {
+        CIImage *image = KiriLayerImage(items[i]);
+        if (!image) return nil;
+        [pictures addObject:image];
+        descriptors[i] = items[i];
+        descriptors[i].pixels = NULL;
+    }
+    NSData *owned=[NSData dataWithBytes:effects length:count*sizeof(*effects)];
+    NSData *layers=[NSData dataWithBytes:order length:(count+len)*sizeof(*order)];
+    CGColorSpaceRef space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CIContext *context=[CIContext contextWithOptions:@{kCIContextWorkingColorSpace:(__bridge id)space}];
+    CGColorSpaceRelease(space);
+    AVVideoComposition *filtered=[AVVideoComposition videoCompositionWithAsset:asset applyingCIFiltersWithHandler:^(AVAsynchronousCIImageFilteringRequest *request){
+        CIImage *result=KiriComposite(request.sourceImage,CMTimeGetSeconds(request.compositionTime),
+            owned.bytes,count,storage.bytes,len,pictures,layers.bytes,count+len);
+        [request finishWithImage:result context:context];
+    }];
+    AVMutableVideoComposition *composition=[filtered mutableCopy];
+    composition.sourceTrackIDForFrameTiming=kCMPersistentTrackID_Invalid;
+    composition.frameDuration=CMTimeMake(1,60);
+    return composition;
+}
+#endif
+
 static bool KiriAudioError(NSError *failure, NSString *fallback, char *error, size_t capacity) {
     snprintf(error, capacity, "%s", (failure.localizedDescription ?: fallback).UTF8String);
     return false;
@@ -347,16 +511,7 @@ bool kiri_export_video(const char *source, const char *output, const KiriVideoSe
             for (size_t index = 0; index < annotationCount; index++) {
                 if (!KiriExportContinue(progress, progressContext, -1, error, capacity)) return false;
                 KiriVideoAnnotation annotation = annotations[index];
-                NSData *data = [NSData dataWithBytes:annotation.pixels length:(size_t)annotation.pixelWidth * annotation.pixelHeight * 4];
-                CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
-                CGColorSpaceRef colorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-                CGImageRef cgImage = CGImageCreate(annotation.pixelWidth, annotation.pixelHeight, 8, 32,
-                    annotation.pixelWidth * 4, colorSpace, kCGImageAlphaLast | kCGBitmapByteOrderDefault,
-                    provider, NULL, false, kCGRenderingIntentDefault);
-                CIImage *image = cgImage ? [CIImage imageWithCGImage:cgImage] : nil;
-                if (cgImage) CGImageRelease(cgImage);
-                CGColorSpaceRelease(colorSpace);
-                CGDataProviderRelease(provider);
+                CIImage *image = KiriLayerImage(annotation);
                 if (!image) { snprintf(error, capacity, "Could not prepare video annotation image."); return false; }
                 [annotationImages addObject:image];
             }
@@ -380,116 +535,8 @@ bool kiri_export_video(const char *source, const char *output, const KiriVideoSe
                             break;
                         }
                     }
-                    CIImage *image = request.sourceImage;
-                    CGRect extent = image.extent;
-                    // CI coordinates are bottom-left; UI rectangles are normalized top-left.
-                    // Visit one layer at a time in the explicit timeline order.
-                    for (size_t position = 0; position < orderCount; position++) {
-                        size_t item = order[position];
-                    for (size_t index = item; index < MIN(item + 1, annotationCount); index++) {
-                        KiriVideoAnnotation annotation = annotations[index];
-                        if (annotation.kind == 0 || sourceTime < annotation.start || sourceTime >= annotation.end) continue;
-                        CIImage *mask = KiriPlacedAnnotation(annotationImages[index], annotation, extent);
-                        CIImage *transparent = [[CIImage imageWithColor:[CIColor colorWithRed:0 green:0 blue:0 alpha:0]] imageByCroppingToRect:extent];
-                        mask = [mask imageByCompositingOverImage:transparent];
-                        double amount = MAX(1, annotation.amount * extent.size.width);
-                        NSString *filter = annotation.kind == 1 ? @"CIPixellate" : @"CIGaussianBlur";
-                        NSString *parameter = annotation.kind == 1 ? kCIInputScaleKey : kCIInputRadiusKey;
-                        CIImage *processed = [[[image imageByClampingToExtent] imageByApplyingFilter:filter
-                            withInputParameters:@{parameter: @(amount)}] imageByCroppingToRect:extent];
-                        image = [processed imageByApplyingFilter:@"CIBlendWithAlphaMask" withInputParameters:@{
-                            kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: mask}];
-                    }
-                    for (size_t index = item; index < MIN(item + 1, annotationCount); index++) {
-                        KiriVideoAnnotation annotation = annotations[index];
-                        if (annotation.kind != 0 || sourceTime < annotation.start || sourceTime >= annotation.end) continue;
-                        CIImage *overlay = KiriPlacedAnnotation(annotationImages[index], annotation, extent);
-                        image = [overlay imageByCompositingOverImage:image];
-                    }
-                    for (size_t index = item >= annotationCount ? item - annotationCount : effectCount; index < effectCount && index == item - annotationCount; index++) {
-                        KiriVideoEffect effect = effects[index];
-                        if (effect.kind != 1 || sourceTime < effect.start || sourceTime >= effect.end) continue;
-                        CGRect mask = CGRectMake(extent.origin.x + effect.x * extent.size.width,
-                            extent.origin.y + (1 - effect.y - effect.height) * extent.size.height,
-                            effect.width * extent.size.width, effect.height * extent.size.height);
-                        if (effect.maskStyle == 0) {
-                            CIColor *color = [CIColor colorWithRed:((effect.color >> 16) & 255) / 255.0
-                                green:((effect.color >> 8) & 255) / 255.0 blue:(effect.color & 255) / 255.0 alpha:1];
-                            CIImage *cover = [[CIImage imageWithColor:color] imageByCroppingToRect:CGRectIntegral(mask)];
-                            image = [cover imageByCompositingOverImage:image];
-                        } else {
-                            double amount = effect.maskStyle == 1
-                                ? MAX(1, extent.size.width * (0.003 + 0.027 * effect.strength))
-                                : MAX(2, extent.size.width * (0.005 + 0.045 * effect.strength));
-                            NSString *filter = effect.maskStyle == 1 ? @"CIGaussianBlur" : @"CIPixellate";
-                            NSString *parameter = effect.maskStyle == 1 ? kCIInputRadiusKey : kCIInputScaleKey;
-                            CIImage *processed = [[image imageByClampingToExtent] imageByApplyingFilter:filter
-                                withInputParameters:@{parameter: @(amount)}];
-                            processed = [processed imageByCroppingToRect:CGRectIntegral(mask)];
-                            image = [processed imageByCompositingOverImage:image];
-                        }
-                    }
-                    for (size_t index = item >= annotationCount ? item - annotationCount : effectCount; index < effectCount && index == item - annotationCount; index++) {
-                        KiriVideoEffect effect = effects[index];
-                        if (effect.kind != 2 || sourceTime < effect.start || sourceTime >= effect.end) continue;
-                        CGRect focus = CGRectIntegral(CGRectMake(extent.origin.x + effect.x * extent.size.width,
-                            extent.origin.y + (1 - effect.y - effect.height) * extent.size.height,
-                            effect.width * extent.size.width, effect.height * extent.size.height));
-                        CIImage *original = [image imageByCroppingToRect:focus];
-                        CIImage *shade = [[CIImage imageWithColor:[CIColor colorWithRed:0 green:0 blue:0 alpha:effect.strength]] imageByCroppingToRect:extent];
-                        image = [original imageByCompositingOverImage:[shade imageByCompositingOverImage:image]];
-                    }
-                    for (size_t index = item >= annotationCount ? item - annotationCount : effectCount; index < effectCount && index == item - annotationCount; index++) {
-                        KiriVideoEffect effect = effects[index];
-                        if (effect.kind != 0 || sourceTime < effect.start || sourceTime >= effect.end) continue;
-                        double ease = 1;
-                        double ramp = MIN(effect.transition, (effect.end - effect.start) / 2);
-                        if (ramp > 0) {
-                            double progress = MIN(MIN(1, MAX(0, (sourceTime - effect.start) / ramp)),
-                                MIN(1, MAX(0, (effect.end - sourceTime) / ramp)));
-                            ease = progress * progress * (3 - 2 * progress);
-                        }
-                        double x = effect.x * ease, y = effect.y * ease;
-                        double cropWidth = 1 + (effect.width - 1) * ease;
-                        double cropHeight = 1 + (effect.height - 1) * ease;
-                        CGRect crop = CGRectMake(extent.origin.x + x * extent.size.width,
-                            extent.origin.y + (1 - y - cropHeight) * extent.size.height,
-                            cropWidth * extent.size.width, cropHeight * extent.size.height);
-                        image = [image imageByCroppingToRect:crop];
-                        image = [image imageByApplyingTransform:CGAffineTransformMakeTranslation(-crop.origin.x, -crop.origin.y)];
-                        image = [image imageByApplyingTransform:CGAffineTransformMakeScale(extent.size.width / crop.size.width, extent.size.height / crop.size.height)];
-                        image = [image imageByApplyingTransform:CGAffineTransformMakeTranslation(extent.origin.x, extent.origin.y)];
-                    }
-                    for (size_t index = item >= annotationCount ? item - annotationCount : effectCount; index < effectCount && index == item - annotationCount; index++) {
-                        KiriVideoEffect effect = effects[index];
-                        if (sourceTime < effect.start || sourceTime >= effect.end) continue;
-                        if (effect.kind == 3) {
-                            double padding = effect.strength * 0.25;
-                            double scale = MIN((1 - 2 * padding) / effect.width, (1 - 2 * padding) / effect.height);
-                            CGRect crop = CGRectMake(extent.origin.x + effect.x * extent.size.width,
-                                extent.origin.y + (1 - effect.y - effect.height) * extent.size.height,
-                                effect.width * extent.size.width, effect.height * extent.size.height);
-                            CIImage *content = [[image imageByCroppingToRect:crop] imageByApplyingTransform:CGAffineTransformMakeTranslation(-crop.origin.x, -crop.origin.y)];
-                            content = [content imageByApplyingTransform:CGAffineTransformMakeScale(scale, scale)];
-                            content = [content imageByApplyingTransform:CGAffineTransformMakeTranslation(extent.origin.x + (extent.size.width - crop.size.width * scale) / 2,
-                                extent.origin.y + (extent.size.height - crop.size.height * scale) / 2)];
-                            CIColor *color = [CIColor colorWithRed:((effect.color >> 16) & 255) / 255.0
-                                green:((effect.color >> 8) & 255) / 255.0 blue:(effect.color & 255) / 255.0 alpha:1];
-                            image = [content imageByCompositingOverImage:[[CIImage imageWithColor:color] imageByCroppingToRect:extent]];
-                        }
-                    }
-                    for (size_t index = item >= annotationCount ? item - annotationCount : effectCount; index < effectCount && index == item - annotationCount; index++) {
-                        KiriVideoEffect effect = effects[index];
-                        if (effect.kind != 4 || sourceTime < effect.start || sourceTime >= effect.end) continue;
-                        double ramp = MIN(effect.transition, (effect.end - effect.start) / 2);
-                        double progress = ramp > 0 ? MIN(MIN(1, MAX(0, (sourceTime - effect.start) / ramp)), MIN(1, MAX(0, (effect.end - sourceTime) / ramp))) : 1;
-                        double alpha = 1 - progress * progress * (3 - 2 * progress);
-                        CIColor *color = [CIColor colorWithRed:((effect.color >> 16) & 255) / 255.0
-                            green:((effect.color >> 8) & 255) / 255.0 blue:(effect.color & 255) / 255.0 alpha:alpha];
-                        image = [[[CIImage imageWithColor:color] imageByCroppingToRect:extent] imageByCompositingOverImage:image];
-                    }
-                    }
-                    image = [image imageByCroppingToRect:extent];
+                    CIImage *image = KiriComposite(request.sourceImage,sourceTime,effects,effectCount,annotations,annotationCount,annotationImages,order,orderCount);
+                    CGRect extent = request.sourceImage.extent;
                     if (target.width != extent.size.width || target.height != extent.size.height) {
                         image = [image imageByApplyingTransform:CGAffineTransformMakeScale(target.width / extent.size.width, target.height / extent.size.height)];
                     }
