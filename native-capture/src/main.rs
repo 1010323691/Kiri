@@ -137,6 +137,18 @@ fn paint(ui: &Overlay, s: &Session, r: PxRect) {
         .into(),
     );
 }
+fn withdraw(ui: &Overlay) {
+    // Order out before Slint drops the native window. Restore AppKit's
+    // presentation options while the original winit handle still exists.
+    #[cfg(target_os = "macos")]
+    ui.window().with_winit_window(|w| {
+        use slint::winit_030::winit::platform::macos::WindowExtMacOS;
+        w.set_visible(false);
+        w.set_simple_fullscreen(false);
+    });
+    let _ = ui.hide();
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     run(|_, _| {})
 }
@@ -180,7 +192,7 @@ pub fn run(on_shown: fn(&Overlay, &str)) -> Result<(), Box<dyn std::error::Error
                 // Escape never depends on a WebKit paint or a parent reply.
                 // Retain the session solely to acknowledge the matching dismiss.
                 s.queued = Some("cancel".into());
-                let _ = ui.hide();
+                withdraw(&ui);
                 println!("{} abort", s.id);
             } else if action == "done" && s.queued.is_none() {
                 s.queued = Some("done".into());
@@ -203,14 +215,14 @@ pub fn run(on_shown: fn(&Overlay, &str)) -> Result<(), Box<dyn std::error::Error
             println!("{} edit {} {} {} {}", s.id, r.x, r.y, r.w, r.h);
             return;
         }
-        // Withdraw before restoring the non-fullscreen size.
-        let _ = ui.hide();
-        #[cfg(target_os = "macos")]
-        ui.window().with_winit_window(|w| {
-            use slint::winit_030::winit::platform::macos::WindowExtMacOS;
-            w.set_simple_fullscreen(false);
-        });
+        withdraw(&ui);
         ui.set_frame(Default::default());
+        ui.set_magnify(false);
+        ui.set_l(0.);
+        ui.set_t(0.);
+        ui.set_w(0.);
+        ui.set_h(0.);
+        ui.set_status(Default::default());
         if action == "dismiss" {
             println!("{} hidden {}", s.id, s.queued.as_deref().unwrap_or("none"));
         } else {
@@ -394,6 +406,8 @@ pub fn run(on_shown: fn(&Overlay, &str)) -> Result<(), Box<dyn std::error::Error
                     pixels,
                     color: String::new(),
                 };
+                ui.set_px(0);
+                ui.set_py(0);
                 ui.set_pending(false);
                 ui.set_magnify(false);
                 paint(&ui, &s, PxRect::default());
@@ -401,12 +415,32 @@ pub fn run(on_shown: fn(&Overlay, &str)) -> Result<(), Box<dyn std::error::Error
                 ui.show().unwrap();
                 let x = meta["x"].as_i64().unwrap() as i32;
                 let y = meta["y"].as_i64().unwrap() as i32;
-                ui.window().with_winit_window(|ww| {
+                // On re-entry Slint may create the replacement window on the
+                // next event-loop turn. Apply placement and focus to it before
+                // acknowledging the frame, without retaining it across hide.
+                slint::spawn_local(async move {
+                    let ww = ui.window().winit_window().await.unwrap();
                     #[cfg(target_os = "macos")]
                     {
+                        use slint::winit_030::winit::raw_window_handle::{
+                            HasWindowHandle, RawWindowHandle,
+                        };
                         use slint::winit_030::winit::{
                             dpi::LogicalPosition, platform::macos::WindowExtMacOS,
                         };
+                        if let Ok(handle) = ww.window_handle()
+                            && let RawWindowHandle::AppKit(handle) = handle.as_raw()
+                        {
+                            // SAFETY: winit owns the NSView during this borrow,
+                            // and Slint dispatches here on the AppKit main thread.
+                            let view =
+                                unsafe { handle.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+                            if let Some(window) = view.window() {
+                                window.setAnimationBehavior(
+                                    objc2_app_kit::NSWindowAnimationBehavior::None,
+                                );
+                            }
+                        }
                         ww.set_outer_position(LogicalPosition::new(x, y));
                         ww.set_simple_fullscreen(true);
                     }
@@ -420,10 +454,12 @@ pub fn run(on_shown: fn(&Overlay, &str)) -> Result<(), Box<dyn std::error::Error
                         ));
                     }
                     ww.focus_window();
-                });
-                let id = meta["id"].as_str().unwrap();
-                println!("{id} shown");
-                on_shown(&ui, id);
+                    drop(ww);
+                    let id = meta["id"].as_str().unwrap();
+                    println!("{id} shown");
+                    on_shown(&ui, id);
+                })
+                .unwrap();
             })
             .unwrap();
         }

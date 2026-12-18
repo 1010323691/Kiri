@@ -13,6 +13,12 @@ use std::{
 };
 
 fn gestures(ui: &overlay::Overlay, id: &str) {
+    assert!(!ui.get_pending() && !ui.get_magnify());
+    assert_eq!(
+        (ui.get_l(), ui.get_t(), ui.get_w(), ui.get_h()),
+        (0., 0., 0., 0.)
+    );
+    assert_eq!((ui.get_px(), ui.get_py()), (0, 0));
     let weak = ui.as_weak();
     let action = id.to_owned();
     let frames = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -115,7 +121,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().any(|v| v == "--child") {
         return overlay::run(gestures);
     }
-    let mut child = Command::new(std::env::current_exe()?)
+    let mut command = Command::new(std::env::current_exe()?);
+    #[cfg(target_os = "macos")]
+    command.env("SLINT_DESTROY_WINDOW_ON_HIDE", "1");
+    let mut child = command
         .arg("--child")
         .args(std::env::args().skip(1))
         .stdin(Stdio::piped())
@@ -141,8 +150,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     writeln!(input, "{}", serde_json::json!({"map":key}))?;
     assert_eq!(next(), "mapped");
     mapping.seal();
-    let frame = [25, 45, 78, 255].repeat(3840 * 2160);
+
     for action in ["done", "edit", "cancel", "window"] {
+        // Distinct frames make a stale surface immediately visible on re-entry.
+        let frame = match action {
+            "done" | "cancel" => [25, 45, 78, 255],
+            _ => [62, 101, 82, 255],
+        }
+        .repeat(3840 * 2160);
         let shared = action != "cancel";
         let windows = if action == "window" {
             vec![[400, 300, 1200, 800]]

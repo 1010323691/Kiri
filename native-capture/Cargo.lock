@@ -2207,6 +2207,7 @@ name = "kiri-slint-capture"
 version = "0.1.0"
 dependencies = [
  "kiri-frame",
+ "objc2-app-kit 0.3.2",
  "serde_json",
  "slint",
 ]

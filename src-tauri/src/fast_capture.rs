@@ -77,6 +77,10 @@ fn start() -> Result<Engine> {
 impl Engine {
     fn new(cpu: bool) -> Result<Self> {
         let mut command = Command::new(path().context("missing Slint helper")?);
+        // AppKit can composite the previous Metal drawable before the next
+        // present. Retire the surface on hide, keeping the helper process warm.
+        #[cfg(target_os = "macos")]
+        command.env("SLINT_DESTROY_WINDOW_ON_HIDE", "1");
         if cpu {
             command.arg("--cpu");
         }
