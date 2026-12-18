@@ -4,40 +4,7 @@ use crate::{
     core::annotation::{AnnotationPixelSize, AnnotationSize},
     fast_capture::{select, Intent},
 };
-use std::sync::Mutex;
-use tokio::sync::watch;
 use uuid::Uuid;
-
-// Retain the release even if the drag ends before the WebView subscribes.
-// Empty string denotes switching modes without a region (E).
-type RegionGate = (Uuid, watch::Sender<Option<String>>);
-static PRELOAD: Mutex<Option<RegionGate>> = Mutex::new(None);
-
-pub(super) fn clear_preload(id: Uuid) {
-    let mut gate = PRELOAD.lock().unwrap();
-    if gate.as_ref().is_some_and(|(owner, _)| *owner == id) {
-        gate.take();
-    }
-}
-pub(super) async fn wait_region(id: Uuid) -> Result<String, String> {
-    let mut rx = PRELOAD
-        .lock()
-        .unwrap()
-        .as_ref()
-        .filter(|(owner, _)| *owner == id)
-        .map(|(_, tx)| tx.subscribe())
-        .ok_or("stale editor")?;
-    let value = rx
-        .wait_for(Option::is_some)
-        .await
-        .map_err(|_| "editor closed")?;
-    Ok(value.clone().unwrap())
-}
-
-fn region_string(d: &CapturedDisplay, rect: [u32; 4]) -> String {
-    let r = logical(d, rect);
-    format!("{},{},{},{}", r.x, r.y, r.width, r.height)
-}
 
 fn encode(frame: &image::RgbaImage) -> Result<Vec<u8>, String> {
     use image::{
@@ -75,15 +42,6 @@ pub(super) fn web(
     d: CapturedDisplay,
     region: Option<[u32; 4]>,
 ) -> Result<(), String> {
-    open_editor(app, id, d, region, false)
-}
-fn open_editor(
-    app: &AppHandle,
-    id: Uuid,
-    d: CapturedDisplay,
-    region: Option<[u32; 4]>,
-    preload: bool,
-) -> Result<(), String> {
     let png = if d.png_data.is_empty() {
         encode(d.rgba.as_ref().ok_or("missing frame")?)?.into()
     } else {
@@ -99,25 +57,15 @@ fn open_editor(
             .ok_or("capture expired")?;
         s.display.png_data = png.clone();
         s.display.rgba = None;
-        if preload {
-            *PRELOAD.lock().unwrap() = Some((id, watch::channel(None).0));
-        } else {
-            s.overlay_labels = vec!["overlay".into()];
-        }
+        s.overlay_labels = vec!["overlay".into()];
         crate::protocol::set_frozen_png(&app.state::<crate::protocol::ProtocolStore>(), id, png)
     };
-    if preload {
-        token.push_str(&format!("&preload={id}"));
-    } else if let Some(rect) = region {
-        token.push_str(&format!("&region={}", region_string(&d, rect)));
+    if let Some(rect) = region {
+        let r = logical(&d, rect);
+        token.push_str(&format!("&region={},{},{},{}", r.x, r.y, r.width, r.height));
     }
-    let start = std::time::Instant::now();
-    create_overlay_window(app, d.screen_frame, d.backing_scale, &token, preload)
+    create_overlay_window(app, d.screen_frame, d.backing_scale, &token)
         .map_err(|e| e.to_string())?;
-    log::info!(
-        "editor window build+place {:?} preload={preload}",
-        start.elapsed()
-    );
     #[cfg(windows)]
     platform::activate_self();
     Ok(())
@@ -183,53 +131,19 @@ fn complete(app: &AppHandle, id: Uuid, d: &CapturedDisplay, rect: [u32; 4]) -> R
 }
 pub(super) fn run(app: AppHandle, id: Uuid, mut d: CapturedDisplay) {
     // One background encode, never on the Slint pointer/render thread.
+    let mut aborted = crate::fast_capture::aborts();
+    let mut handoff = false;
     let mut prepared = None;
-    let intent = select(id, &d, || {
-        if let Some(frame) = d.rgba.clone() {
-            let mut display = d.clone();
-            let target = app.clone();
-            prepared = std::thread::Builder::new()
-                .name("capture-png".into())
-                .spawn(move || -> Result<_, String> {
-                    let start = std::time::Instant::now();
-                    if display.png_data.is_empty() {
-                        display.png_data = encode(&frame)?.into();
-                    }
-                    log::info!("editor PNG {:?}", start.elapsed());
-                    let bytes = display.png_data.clone();
-                    let warm = cfg!(target_os = "macos")
-                        && match open_editor(&target, id, display, None, true) {
-                            Ok(()) => true,
-                            Err(e) => {
-                                clear_preload(id);
-                                log::warn!("editor preload failed: {e}");
-                                false
-                            }
-                        };
-                    Ok((bytes, warm))
-                })
-                .ok();
+    let region = match select(id, &d, || {
+        if d.png_data.is_empty() {
+            if let Some(frame) = d.rgba.clone() {
+                prepared = std::thread::Builder::new()
+                    .name("capture-png".into())
+                    .spawn(move || encode(&frame))
+                    .ok();
+            }
         }
-    });
-    let released = std::time::Instant::now();
-    let mut warm = None;
-    if let Some(Ok(Ok((bytes, ready)))) = prepared.map(|task| task.join()) {
-        d.png_data = bytes;
-        if ready {
-            warm = app.get_webview_window("overlay");
-        }
-    }
-    log::info!(
-        "editor preparation remaining at release {:?}",
-        released.elapsed()
-    );
-    if matches!(intent, Ok(Intent::Cancel | Intent::Done(_))) {
-        clear_preload(id);
-        if let Some(window) = warm.take() {
-            let _ = window.destroy();
-        }
-    }
-    let region = match intent {
+    }) {
         Ok(Intent::Cancel) => return cancel(&app, id),
         Ok(Intent::Done(r)) => match complete(&app, id, &d, r) {
             Ok(()) => return,
@@ -239,14 +153,7 @@ pub(super) fn run(app: AppHandle, id: Uuid, mut d: CapturedDisplay) {
             }
         },
         Ok(Intent::Edit(r)) => {
-            let target = app.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-                if crate::fast_capture::dismiss(id).is_some() {
-                    log::warn!("editor did not paint before timeout");
-                    cancel(&target, id);
-                }
-            });
+            handoff = true;
             r
         }
         Err(e) => {
@@ -254,42 +161,36 @@ pub(super) fn run(app: AppHandle, id: Uuid, mut d: CapturedDisplay) {
             None
         }
     };
-    if let Some(window) = warm {
-        let state = app.state::<AppState>();
-        {
-            let mut capture = state.capture.lock().unwrap();
-            let Some(session) = capture.session.as_mut().filter(|s| s.capture_id == id) else {
-                drop(capture);
-                clear_preload(id);
-                let _ = window.destroy();
-                return;
-            };
-            session.overlay_labels = vec!["overlay".into()];
+    if let Some(task) = prepared {
+        if let Ok(Ok(bytes)) = task.join() {
+            d.png_data = bytes.into();
         }
-        let value = region.map(|r| region_string(&d, r)).unwrap_or_default();
-        if window.set_ignore_cursor_events(false).is_err() {
-            cancel(&app, id);
-            return;
-        }
-        let _ = window.set_focus();
-        if let Some((_, tx)) = PRELOAD
-            .lock()
-            .unwrap()
-            .as_ref()
-            .filter(|(owner, _)| *owner == id)
-        {
-            tx.send_replace(Some(value));
-            log::info!("editor region sent after {:?}", released.elapsed());
-            return;
-        }
-        cancel(&app, id);
-        return;
     }
-    clear_preload(id);
+    if handoff && *aborted.borrow() == Some(id) {
+        return cancel(&app, id);
+    }
     let show = move |target: &AppHandle| {
         if let Err(error) = web(target, id, d, region) {
             log::error!("overlay fallback failed: {error}");
             cancel(target, id);
+        } else if handoff {
+            // Arm only after creation so teardown cannot race a late builder
+            // and leave an orphan window. watch also retains earlier Escape.
+            let target = target.clone();
+            tauri::async_runtime::spawn(async move {
+                let timed_out = tokio::time::timeout(
+                    std::time::Duration::from_millis(1500),
+                    aborted.wait_for(|owner| *owner == Some(id)),
+                )
+                .await
+                .is_err();
+                if crate::fast_capture::dismiss(id).is_some() {
+                    if timed_out {
+                        log::warn!("editor paint timeout; cancelling capture");
+                    }
+                    cancel(&target, id);
+                }
+            });
         }
     };
     #[cfg(target_os = "linux")]
@@ -306,20 +207,6 @@ pub(super) fn run(app: AppHandle, id: Uuid, mut d: CapturedDisplay) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn release_before_subscribe_is_retained_and_scoped_to_the_capture() {
-        let owner = Uuid::new_v4();
-        let stale = Uuid::new_v4();
-        let (tx, _) = watch::channel(None);
-        tx.send_replace(Some("1,2,3,4".to_owned()));
-        *PRELOAD.lock().unwrap() = Some((owner, tx));
-        clear_preload(stale);
-        assert!(wait_region(stale).await.is_err());
-        assert_eq!(wait_region(owner).await.unwrap(), "1,2,3,4");
-        clear_preload(owner);
-        assert!(wait_region(owner).await.is_err());
-    }
-
     #[test]
     fn native_selection_preserves_physical_pixels_on_fractional_secondary() {
         let d = CapturedDisplay {

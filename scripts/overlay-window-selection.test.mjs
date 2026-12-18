@@ -34,7 +34,7 @@ class OverlayTarget {
 // the selection state, geometry, phase changes and rendered outlines stay real.
 async function overlay(t, { windowRects = [floating, normal, background], scale = 2,
   devicePixelRatio = scale, width = 1512, height = 982, scrollingCapture = true, expectedCancellations = 0,
-  regionQuery = "", release, canvasActions = {} } = {}) {
+  regionQuery = "", canvasActions = {} } = {}) {
   const errors = [];
   const scrollStarts = [];
   const confirmations = [];
@@ -58,11 +58,7 @@ async function overlay(t, { windowRects = [floating, normal, background], scale 
       Element: OverlayTarget,
     },
     modules: {
-      "@tauri-apps/api/core": { invoke: async (command, value) => {
-        if (command === "native_editor_context") return context;
-        if (command === "native_editor_region") return release;
-        errors.push(value);
-      } },
+      "@tauri-apps/api/core": { invoke: async (_command, value) => { errors.push(value); } },
       "@tauri-apps/api/window": { getCurrentWindow: () => ({ close: async () => { cancelled++; } }) },
       "../lib/ipc": { DEFAULT_RECORDING_OPTIONS: recordingOptions, api: {
         startCapture: async () => context,
@@ -115,7 +111,7 @@ async function overlay(t, { windowRects = [floating, normal, background], scale 
       preventDefault() {}, stopPropagation() {} });
     render();
   };
-  return { region, hoverRect, scrollStarts, confirmations, visibility: () => render().props.style.visibility,
+  return { region, hoverRect, scrollStarts, confirmations,
     toolbar: () => nodes(render()).find(node => node?.type?.name === "Toolbar"),
     key(key, repeat = false) {
       harness.window.dispatchEvent({type: "keydown", key, repeat, target: new OverlayTarget(),
@@ -368,18 +364,4 @@ test("native handoff restores the region and leaves the toolbar adjustable", asy
   const h = await overlay(t, {regionQuery: "&region=10.5,20.5,180,112.5"});
   assert.deepEqual({...h.region()}, {x:10.5, y:20.5, width:180, height:112.5});
   assert.equal(h.toolbar().props.canSetSize, true);
-});
-
-
-test("preloaded toolbar stays hidden and has no export region before native release", async t => {
-  let finish;
-  const release = new Promise(resolve => { finish = resolve; });
-  const h = await overlay(t, { regionQuery: "&preload=capture-1", release });
-  assert.ok(h.toolbar());
-  assert.equal(h.visibility(), "hidden");
-  assert.equal(h.region(), null);
-  finish("10.5,20.5,180,112.5");
-  await settleRequests();
-  assert.deepEqual({...h.toolbar().props.selection}, {x:10.5, y:20.5, width:180, height:112.5});
-  assert.deepEqual({...h.region()}, {x:10.5, y:20.5, width:180, height:112.5});
 });

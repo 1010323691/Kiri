@@ -176,8 +176,14 @@ pub fn run(on_shown: fn(&Overlay, &str)) -> Result<(), Box<dyn std::error::Error
         let mut slot = inner.borrow_mut();
         let Some(s) = slot.as_mut() else { return };
         if ui.get_pending() && action != "dismiss" {
-            if (action == "done" || action == "cancel") && s.queued.is_none() {
-                s.queued = Some(action.to_string());
+            if action == "cancel" && s.queued.as_deref() != Some("cancel") {
+                // Escape never depends on a WebKit paint or a parent reply.
+                // Retain the session solely to acknowledge the matching dismiss.
+                s.queued = Some("cancel".into());
+                let _ = ui.hide();
+                println!("{} abort", s.id);
+            } else if action == "done" && s.queued.is_none() {
+                s.queued = Some("done".into());
             }
             return;
         }

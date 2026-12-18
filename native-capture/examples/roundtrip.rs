@@ -103,6 +103,12 @@ fn gestures(ui: &overlay::Overlay, id: &str) {
             _ => Key::Escape.into(),
         };
         send(WindowEvent::KeyPressed { text });
+        if action == "cancel" {
+            assert!(
+                !ui.window().is_visible(),
+                "Escape must hide without a paint acknowledgement"
+            );
+        }
     });
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -170,6 +176,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "960 540 1920 1080"
         };
         assert_eq!(reply, format!("{action} edit {rect}"));
+        if action == "cancel" {
+            assert_eq!(next(), "cancel abort");
+        }
         writeln!(input, "{}", serde_json::json!({"dismiss":"stale"}))?;
         writeln!(input, "{}", serde_json::json!({"dismiss":action}))?;
         let queued = if matches!(action, "edit" | "window") {

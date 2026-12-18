@@ -9,6 +9,14 @@ use std::{
     sync::{mpsc, Mutex},
     time::Duration,
 };
+// The helper can abandon a handoff even while the host is creating the
+// WebView. Keep aborts out of the request/response stream.
+static ABORT: std::sync::LazyLock<tokio::sync::watch::Sender<Option<uuid::Uuid>>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(None).0);
+pub fn aborts() -> tokio::sync::watch::Receiver<Option<uuid::Uuid>> {
+    ABORT.subscribe()
+}
+
 static FAILURES: AtomicU8 = AtomicU8::new(0);
 
 pub enum Intent {
@@ -80,6 +88,10 @@ impl Engine {
         let (tx, lines) = mpsc::channel();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Some(id) = line.strip_suffix(" abort").and_then(|s| s.parse().ok()) {
+                    ABORT.send_replace(Some(id));
+                    continue;
+                }
                 if tx.send(line).is_err() {
                     break;
                 }
@@ -234,7 +246,7 @@ pub fn dismiss(id: uuid::Uuid) -> Option<String> {
             "{}",
             serde_json::json!({"dismiss":id})
         )?;
-        let line = engine.lines.recv_timeout(Duration::from_secs(1))?;
+        let line = engine.lines.recv_timeout(Duration::from_millis(350))?;
         let action = line
             .strip_prefix(&format!("{id} hidden "))
             .context("unexpected dismissal")?;
@@ -249,7 +261,7 @@ pub fn dismiss(id: uuid::Uuid) -> Option<String> {
         Err(error) => {
             log::warn!("discarding unresponsive native overlay: {error}");
             worker.take();
-            None
+            Some("cancel".into())
         }
     }
 }

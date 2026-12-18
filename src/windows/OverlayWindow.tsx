@@ -147,8 +147,6 @@ function windowCandidate(
 
 export function OverlayWindow() {
   const [context, setContext] = useState<CaptureContextDto | null>(null);
-  const preload = useMemo(() => new URLSearchParams(window.location.search).get("preload"), []);
-  const [released, setReleased] = useState(!preload);
   const [frameLoaded, setFrameLoaded] = useState(false);
   const queuedEnter = useRef(false);
   const handoffSent = useRef(false);
@@ -242,23 +240,14 @@ export function OverlayWindow() {
     }
     const frozenCaptureUrl = kiriResourceUrl("capture", ["frozen", `${captureToken}.png`]);
     (window as unknown as { __kiriOverlay: boolean }).__kiriOverlay = true;
-    const args = { captureId: preload };
-    const session = preload ? invoke<CaptureContextDto>("native_editor_context", args) : api.startCapture();
-    const regionReady = preload ? invoke<string>("native_editor_region", args)
-      : Promise.resolve(new URLSearchParams(window.location.search).get("region"));
-    // Decode while Slint owns the pointer. The region may arrive either
-    // before the first render or much later, after a long drag.
-    const contextReady = session.then(ctx => {
-      if (!disposed) setContext(ctx);
-      return ctx;
-    });
-    Promise.all([contextReady, regionReady])
-      .then(([ctx, region]) => {
+    api.startCapture()
+      .then((ctx) => {
         if (disposed) return;
         const initialMode = ctx.initialMode ?? "screenshot";
         modeRef.current = initialMode;
         setMode(initialMode);
-        setReleased(true);
+        setContext(ctx);
+        const region = new URLSearchParams(window.location.search).get("region");
         if (region && initialMode === "screenshot") {
           const [x, y, width, height] = region.split(",").map(Number);
           if (x >= 0 && y >= 0 && width > 0 && height > 0 &&
@@ -271,7 +260,6 @@ export function OverlayWindow() {
         }
       })
       .catch((error) => {
-        if (disposed || (preload && error === "editor closed")) return;
         void invoke("log_frontend_error", {
           message: `overlay startCapture rejected: ${String(error)}`,
         }).catch(() => {});
@@ -648,7 +636,7 @@ export function OverlayWindow() {
   // Allow a paint with the selection, canvas and measured toolbar before
   // retiring the native window. A stale reply cannot dismiss a new capture.
   useLayoutEffect(() => {
-    if (!released || !frameLoaded || !context || handoffSent.current) return;
+    if (!frameLoaded || !context || handoffSent.current) return;
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
         handoffSent.current = true;
@@ -660,7 +648,7 @@ export function OverlayWindow() {
       });
     });
     return () => cancelAnimationFrame(frame);
-  }, [released, frameLoaded, context, cancel, complete]);
+  }, [frameLoaded, context, cancel, complete]);
 
   // Fields and active HUD gestures own Escape before the capture does.
   useEffect(() => {
@@ -722,7 +710,7 @@ export function OverlayWindow() {
       if (e.key === "Enter" || e.key === "Return") {
         // Holding Enter after a text editor closes must not also finish capture.
         if (e.repeat) return;
-        if ((!frameLoaded || !released) && (preload || new URLSearchParams(window.location.search).has("region"))) {
+        if (!frameLoaded && new URLSearchParams(window.location.search).has("region")) {
           e.preventDefault();
           queuedEnter.current = true;
           return;
@@ -793,7 +781,7 @@ export function OverlayWindow() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [preload, released, frameLoaded, complete, completionLock, recognizePreparedLocal, runOcr, colorPicker.onCopyKeyDown]);
+  }, [frameLoaded, complete, completionLock, recognizePreparedLocal, runOcr, colorPicker.onCopyKeyDown]);
 
   const phaseRef = useRef<Phase>("mode-select");
   phaseRef.current = phase;
@@ -1024,9 +1012,6 @@ export function OverlayWindow() {
   const canResizeSelection = (mode === "screenshot" && phase === "selecting") ||
     (mode === "record" && (phase === "selecting" || phase === "record-options"));
   const showSizeControls = sizeControlsOpen && canResizeSelection;
-  // Lay out and measure the real toolbar while the native window owns input.
-  // This placeholder is never committed to selection or the export canvas.
-  const toolbarRegion = !released ? bounds : (annotating || phase === "selecting") ? selection : null;
 
   return (
     <div
@@ -1042,7 +1027,7 @@ export function OverlayWindow() {
         // full-screen WebView allocation differs from the captured display.
         width: bounds.width,
         height: bounds.height,
-        visibility: frameLoaded && released ? "visible" : "hidden",
+        visibility: frameLoaded ? "visible" : "hidden",
         // While the frozen capture is still loading, stay translucent so the
         // live screen shows through; the window becomes opaque once the
         // frozen image is ready (mirroring the original's freeze behavior).
@@ -1118,14 +1103,8 @@ export function OverlayWindow() {
         <img
           ref={imageRef}
           src={frozenSrc}
-          onLoad={event => {
-            const image = event.currentTarget;
-            if (!preload) { setFrameLoaded(true); return; }
-            void image.decode().then(() => setFrameLoaded(true), () => {
-              if (image.naturalWidth) setFrameLoaded(true);
-            });
-          }}
-          onError={() => { void api.cancelCapture().catch(() => getCurrentWindow().close()); }}
+          onLoad={() => setFrameLoaded(true)}
+          onError={() => cancel()}
           alt=""
           draggable={false}
           style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }}
@@ -1445,9 +1424,9 @@ export function OverlayWindow() {
 
       {/* Toolbar — appears as soon as a region is chosen (spec §7.1); the
           region stays adjustable until a tool is picked, which locks it. */}
-      {mode === "screenshot" && toolbarRegion && (
+      {mode === "screenshot" && selection && (annotating || phase === "selecting") && (
         <Toolbar
-          selection={toolbarRegion}
+          selection={selection}
           bounds={bounds}
           modeSelectorBounds={modeSelectorBounds}
           tool={tool}
@@ -1476,7 +1455,7 @@ export function OverlayWindow() {
             onEditText={() => canvasRef.current?.editSelectedText()} onEditWatermark={() => canvasRef.current?.editWatermark()}/>}
           canUndo={canUndo}
           canRedo={canRedo}
-          canSetSize={!released || phase === "selecting"}
+          canSetSize={phase === "selecting"}
           sizeControlsOpen={sizeControlsOpen}
           onToggleSize={() => setSizeControlsOpen(open => !open)}
           disabled={completing}
