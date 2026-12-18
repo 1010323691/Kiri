@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 #[derive(Clone)]
 struct Sheet {
-    id: Uuid,
+    id: Option<Uuid>,
     revision: String,
     source: Arc<image::RgbaImage>,
     old: Option<Arc<AnnotationDocument>>,
@@ -66,7 +66,7 @@ impl Sheet {
         );
         let full = PxRect::new(0, 0, frame.width() as _, frame.height() as _);
         Ok(Self {
-            id,
+            id: Some(id),
             revision: snap.revision_sha256,
             source: Arc::new(frame),
             original: old.as_ref().map(|_| Arc::new(snap.source)),
@@ -169,6 +169,9 @@ impl Sheet {
     }
     fn save(&self, lib: &mut AssetLibrary) -> Result<()> {
         let out = self.render()?;
+        let Some(id) = self.id else {
+            return out.save(lib);
+        };
         let data = render::png(&out.rendered)?;
         let doc = out
             .document
@@ -178,7 +181,7 @@ impl Sheet {
         let r = self.rect();
         if r != self.full {
             lib.save_editor_cropped_snapshot(
-                &self.id,
+                &id,
                 &self.revision,
                 &data,
                 &render::png(&out.source)?,
@@ -186,7 +189,7 @@ impl Sheet {
                 doc.as_ref(),
             )?;
         } else {
-            lib.save_editor_snapshot(&self.id, &self.revision, &data, doc.as_ref())?;
+            lib.save_editor_snapshot(&id, &self.revision, &data, doc.as_ref())?;
         }
         Ok(())
     }
@@ -230,11 +233,26 @@ pub fn open(id: Uuid) {
         Ok(())
     });
 }
+pub fn edit_pin(source: Arc<image::RgbaImage>) -> Result<()> {
+    ensure!(!CURRENT.with_borrow(|s| s.is_some()), "请先关闭图片编辑器");
+    let full = PxRect::new(0, 0, source.width() as _, source.height() as _);
+    show(Sheet {
+        id: None,
+        revision: String::new(),
+        source,
+        old: None,
+        original: None,
+        full,
+        edits: vec![],
+        scale: 1.,
+    })
+}
 fn show(mut sheet: Sheet) -> Result<()> {
     if CURRENT.with_borrow(|s| s.is_some()) {
         return Ok(());
     }
     let ui = Photo::new()?;
+    ui.set_copy_mode(sheet.id.is_none());
     let weak = ui.as_weak();
     ui.on_action(move |key| {
         let ui = weak.unwrap();
@@ -265,7 +283,9 @@ fn show(mut sheet: Sheet) -> Result<()> {
                 }
                 "undo" => m.redo.push(m.sheet.edits.pop()?),
                 "redo" => m.sheet.edits.push(m.redo.pop()?),
-                "save" if !m.sheet.edits.is_empty() => return Some(m.sheet.clone()),
+                "save" if m.sheet.id.is_none() || !m.sheet.edits.is_empty() => {
+                    return Some(m.sheet.clone());
+                }
                 _ => return None,
             }
             if !m.sheet.edits.is_empty() {
@@ -422,10 +442,11 @@ fn dispatch(ui: &Photo, sheet: Sheet, save: bool) {
                 }
                 let _ = ui.hide();
                 CURRENT.take();
-                if let Some(u) =
-                    library::current().filter(|u| u.get_uid() == sheet.id.to_string().as_str())
+                if let Some(id) = sheet.id
+                    && let Some(u) =
+                        library::current().filter(|u| u.get_uid() == id.to_string().as_str())
                 {
-                    library::select(&u, sheet.id.to_string());
+                    library::select(&u, id.to_string());
                     u.set_info("图片已保存".into());
                 }
                 library::refresh();

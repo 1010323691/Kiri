@@ -36,6 +36,27 @@ pub fn show(data: image::RgbaImage) -> Result<(), slint::PlatformError> {
             .set_size(slint::PhysicalSize::new(scaled(width), scaled(height)));
     });
     let data = Arc::new(data);
+    let snapshot = data.clone();
+    pin.on_edit(move || {
+        if let Err(e) = photo::edit_pin(snapshot.clone()) {
+            library::error(e.to_string());
+        }
+    });
+    let pixels = data.clone();
+    let weak = pin.as_weak();
+    pin.on_sample(move |x, y, copy| {
+        let Some(pin) = weak.upgrade() else { return };
+        let px = (x * width as f32) as u32;
+        let py = (y * height as f32) as u32;
+        let [r, g, b, _] = pixels.get_pixel(px.min(width - 1), py.min(height - 1)).0;
+        let color = format!("#{r:02X}{g:02X}{b:02X}");
+        pin.set_color_hex(color.clone().into());
+        if copy {
+            desktop(|d| {
+                let _ = d.jobs.output.try_send(Output::Text(color));
+            });
+        }
+    });
     pin.on_copy_image(move || {
         desktop(|d| {
             if d.jobs

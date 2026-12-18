@@ -137,3 +137,16 @@ pub fn tray(ui: &super::Overlay) {
     TRAY_UI.with_borrow_mut(|slot| *slot = Some(ui.as_weak()));
     unsafe { kiri_tray(event) }
 }
+
+pub fn window_bounds(display: u32, (w, h): (i32, i32)) -> Vec<super::PxRect> {
+    unsafe extern "C" {
+        fn kiri_windows(display: u32, w: i32, h: i32, rects: *mut i32, max_count: usize) -> usize;
+    }
+    let mut rects = [[0i32; 4]; 256];
+    let n = unsafe { kiri_windows(display, w, h, rects.as_mut_ptr().cast(), rects.len()) };
+    rects
+        .into_iter()
+        .take(n)
+        .map(|[x, y, w, h]| super::PxRect::new(x, y, w, h))
+        .collect()
+}

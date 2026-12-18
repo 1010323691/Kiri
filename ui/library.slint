@@ -268,7 +268,8 @@ export component SessionPanel inherits Window {
 }
 
 export component Photo inherits Window {
-    title:"Kiri Slint   /   图片编辑";
+    in property<bool> copy-mode;
+    title:root.copy-mode?"Kiri Slint   /   编辑贴图副本":"Kiri Slint   /   图片编辑";
     preferred-width:980px;preferred-height:700px;min-width:800px;min-height:440px;
     background:#f5f7fb;
     in property<image> picture;
@@ -293,7 +294,7 @@ export component Photo inherits Window {
             Rectangle {horizontal-stretch:1;}
             Tool {label:"撤销";enabled:!root.busy;pressed=>{root.action("undo");}}
             Tool {label:"重做";enabled:!root.busy;pressed=>{root.action("redo");}}
-            Tool {label:"保存";active:true;enabled:!root.busy;pressed=>{root.action("save");}}
+            Tool {label:root.copy-mode?"另存副本":"保存";active:true;enabled:!root.busy;pressed=>{root.action("save");}}
         }
         if root.old-names.length>0:HorizontalLayout {height:32px;spacing:6px;
             ComboBox {width:215px;model:root.old-names;current-index<=>root.old-index;}

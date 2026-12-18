@@ -1,3 +1,4 @@
+import { LineEdit } from "std-widgets.slint";
 export { Library, AssetRow, SessionPanel, Photo, Recognition } from "library.slint";
 component Stroke inherits Path {
     in property <string> shape;
@@ -95,6 +96,7 @@ export component Overlay inherits Window {
     }
     focus := FocusScope {
         key-pressed(e) => {
+            if (e.modifiers.control && e.text=="a"){root.action("full-screen");return accept;}
             if (e.text == Key.LeftArrow) { root.nudge(-1,0); return accept; }
             if (e.text == Key.RightArrow) { root.nudge(1,0); return accept; }
             if (e.text == Key.UpArrow) { root.nudge(0,-1); return accept; }
@@ -114,6 +116,7 @@ export component Overlay inherits Window {
                 root.input(e.button == PointerEventButton.right ? (e.kind == PointerEventKind.down ? 3 : 4) : (e.kind == PointerEventKind.down ? 1 : 2), self.mouse-x / root.width,self.mouse-y / root.height);
             }
         }
+        double-clicked=>{if root.selected && root.tool=="move" {root.action("done");}}
         moved => { root.input(0,self.mouse-x / root.width,self.mouse-y / root.height); }
     }
     Rectangle {
@@ -121,6 +124,10 @@ export component Overlay inherits Window {
         Text {text:root.status; color:white; font-size:13px; horizontal-alignment:center; vertical-alignment:center;}
     }
 
+    in property<bool> dimensions;
+    in-out property<string> width-text;
+    in-out property<string> height-text;
+    changed dimensions=>{if self.dimensions {width-input.focus();}else{focus.focus();}}
     in property<bool> typing;
     in-out property<string> content;
     in property<float> tx;
@@ -137,13 +144,29 @@ export component Overlay inherits Window {
         x:clamp(root.a + root.c - self.width, 6px, max(6px,root.width - self.width - 6px));
         y:root.b + root.d + 52px <= root.height ? root.b + root.d + 8px : max(6px, root.b - 48px);
         background:#151c28; border-radius:10px;
-        for item[i] in [{key:"move",label:"调整"},{key:"rect",label:"矩形"},{key:"line",label:"直线"},{key:"arrow",label:"箭头"},{key:"ink",label:"画笔"},{key:"text",label:"文字"},{key:"mosaic",label:"马赛克"},{key:"blur",label:"模糊"},{key:"undo",label:"撤销"},{key:"redo",label:"重做"},{key:"ocr",label:"OCR"},{key:"qr",label:"扫码"},{key:"pin",label:"贴图"},{key:"record",label:"录屏"},{key:"scroll",label:"长图"},{key:"callout",label:"序号"},{key:"watermark",label:"水印"},{key:"cancel",label:"取消"},{key:"done",label:"复制"}]: Rectangle {
+        for item[i] in [{key:"move",label:"调整"},{key:"rect",label:"矩形"},{key:"line",label:"直线"},{key:"arrow",label:"箭头"},{key:"ink",label:"画笔"},{key:"text",label:"文字"},{key:"mosaic",label:"马赛克"},{key:"blur",label:"模糊"},{key:"undo",label:"撤销"},{key:"redo",label:"重做"},{key:"ocr",label:"OCR"},{key:"qr",label:"扫码"},{key:"pin",label:"贴图"},{key:"record",label:"录屏"},{key:"scroll",label:"长图"},{key:"size",label:"尺寸"},{key:"callout",label:"序号"},{key:"watermark",label:"水印"},{key:"cancel",label:"取消"},{key:"done",label:"复制"}]: Rectangle {
             visible:root.sessions || (i!=13 && i!=14);
-            property<length> pitch:(bar.width - 5px) / (root.sessions ? 19 : 17);
+            property<length> pitch:(bar.width - 5px) / (root.sessions ? 20 : 18);
             x:4px+(root.sessions || i<13 ? i : i - 2)*self.pitch; y:4px; width:self.pitch - 3px; height:32px; border-radius:6px;
             background:item.key=="done" ? #146ad6 : root.tool==item.key ? #38516d : hit.has-hover ? #303c4e : transparent;
             Text {text:item.label;color:white;font-size:13px;horizontal-alignment:center;vertical-alignment:center;}
             hit := TouchArea {clicked=>{root.action(item.key);}}
+        }
+    }
+    Rectangle {
+        visible:root.dimensions;
+        width:root.width;height:root.height;background:#0002;
+        TouchArea {clicked=>{root.action("dismiss-size");}}
+        Rectangle {width:344px;height:62px;border-radius:10px;background:#f5f7fb;
+            HorizontalLayout {padding:12px;spacing:7px;
+                width-input:=LineEdit {text<=>root.width-text;input-type:number;accepted=>{root.action("resize");}}
+                Text {text:"×";vertical-alignment:center;color:#172334;}
+                LineEdit {text<=>root.height-text;input-type:number;accepted=>{root.action("resize");}}
+                Rectangle {width:70px;border-radius:6px;background:#146ad6;
+                    Text {text:"应用";color:white;horizontal-alignment:center;vertical-alignment:center;}
+                    TouchArea {clicked=>{root.action("resize");}}
+                }
+            }
         }
     }
     Rectangle {
@@ -184,12 +207,21 @@ export component Pin inherits Window {
     callback drag();
     callback zoom(float);
     callback copy-image();
-    Image { source:root.picture; width:100%; height:100%; image-fit:fill; }
+    callback edit();
+    callback sample(float,float,bool);
+    in property<string> color-hex;
+    private property<float> alpha:1;
+    background:transparent;
+    Image { opacity:root.alpha;source:root.picture; width:100%; height:100%; image-fit:fill; }
     forward-focus:keys;
     keys := FocusScope {
         key-pressed(e)=>{
             if e.text==Key.Escape { root.dismiss();return accept; }
             if e.modifiers.control && e.text=="c" { root.copy-image();return accept; }
+            if e.text=="e" {root.edit();return accept;}
+            if e.text=="c" {root.sample(mouse.mouse-x/root.width,mouse.mouse-y/root.height,true);return accept;}
+            if e.text==Key.UpArrow {root.alpha=min(1,root.alpha + 0.1);return accept;}
+            if e.text==Key.DownArrow {root.alpha=max(0.1,root.alpha - 0.1);return accept;}
             return reject;
         }
     }
@@ -198,9 +230,14 @@ export component Pin inherits Window {
             if e.kind==PointerEventKind.down && e.button==PointerEventButton.left {root.drag();}
             if e.kind==PointerEventKind.down && e.button==PointerEventButton.right {root.dismiss();}
         }
+        moved=>{root.sample(self.mouse-x/root.width,self.mouse-y/root.height,false);}
         scroll-event(e)=>{root.zoom(e.delta-y / 1px);return accept;}
     }
     if mouse.has-hover:Rectangle {
         width:100%;height:100%;border-width:1px;border-color:#56c4ff;
+        if root.width>190px && root.height>70px:Rectangle {
+            x:4px;y:root.height - 28px;width:min(280px,root.width - 8px);height:24px;border-radius:5px;background:#121b2ada;
+            Text {text:root.color-hex+"  C 取色   E 编辑   ↑↓ 透明度";font-size:12px;color:white;horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
+        }
     }
 }

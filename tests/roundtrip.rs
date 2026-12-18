@@ -50,6 +50,7 @@ pub fn run_probe() -> anyhow::Result<()> {
         })
     });
     bind(&ui);
+    macos::remember_origin();
     let id = desktop(|d| d.sessions.start());
     receive(&ui, Reply::Frame(id, Ok(Frozen::Metal(t.clone()))));
     let weak = ui.as_weak();
@@ -102,6 +103,7 @@ pub fn run_probe() -> anyhow::Result<()> {
             ui.invoke_action("undo".into());
             ui.invoke_action("cancel".into());
             assert!(!ui.get_selected() && ui.get_frame().size().width == 1);
+            macos::remember_origin();
             let next = desktop(|d| d.sessions.start());
             receive(&ui, Reply::Frame(id, Ok(Frozen::Metal(t.clone()))));
             assert!(!ui.window().is_visible());
@@ -110,6 +112,21 @@ pub fn run_probe() -> anyhow::Result<()> {
             assert_eq!(slint::Model::row_count(&ui.get_marks()), 0);
             slint::Timer::single_shot(Duration::from_millis(250), move || {
                 assert_eq!(ui.get_baked().size().width, 0);
+                desktop(|d| {
+                    d.active.as_mut().unwrap().windows = vec![PxRect::new(10, 10, 1500, 900)]
+                });
+                ui.invoke_input(1, 0.1, 0.1);
+                ui.invoke_input(2, 0.1, 0.1);
+                assert!(ui.get_selected());
+                ui.invoke_action("size".into());
+                assert_eq!(ui.get_width_text().as_str(), "1500");
+                ui.set_width_text("640".into());
+                ui.set_height_text("480".into());
+                ui.invoke_action("resize".into());
+                assert_eq!(
+                    desktop(|d| d.active.as_ref().unwrap().selection.rect()),
+                    Some(PxRect::new(10, 10, 640, 480))
+                );
                 close(&ui);
                 slint::quit_event_loop().unwrap();
             });

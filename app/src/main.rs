@@ -43,6 +43,7 @@ struct Active {
     frame: Frozen,
     pixels: Option<Arc<image::RgbaImage>>,
     bounds: (i32, i32),
+    windows: Vec<PxRect>,
     selection: SelectionMachine,
     motion: Motion,
     marks: Vec<Mark>,
@@ -136,6 +137,7 @@ fn receive(ui: &Overlay, reply: Reply) {
                     frame,
                     pixels,
                     bounds,
+                    windows: vec![],
                     selection: SelectionMachine::new(vec![bounds], vec![12]),
                     motion: Motion::default(),
                     marks: vec![],
@@ -153,6 +155,29 @@ fn receive(ui: &Overlay, reply: Reply) {
                     revealed: false,
                 })
             });
+            #[cfg(target_os = "macos")]
+            {
+                let screen = macos::target();
+                let weak = ui.as_weak();
+                std::thread::spawn(move || {
+                    let windows = macos::window_bounds(screen, bounds);
+                    let _ = weak.upgrade_in_event_loop(move |ui| {
+                        desktop(|d| {
+                            if !d.sessions.accepts(id) {
+                                return;
+                            }
+                            if let Some(a) = d.active.as_mut() {
+                                a.windows = windows;
+                                if a.selection.phase() == Phase::Idle
+                                    && (ui.get_px() != 0 || ui.get_py() != 0)
+                                {
+                                    paint(&ui, a);
+                                }
+                            }
+                        })
+                    });
+                });
+            }
             ui.set_frame(image);
             ui.set_tool("move".into());
             ui.set_status("拖动框选   ·   Esc 取消".into());
@@ -236,6 +261,7 @@ pub fn close(ui: &Overlay) {
     )));
     ui.set_marks(Default::default());
     ui.set_baked(Default::default());
+    ui.set_dimensions(false);
     ui.set_typing(false);
     ui.set_content(Default::default());
     ui.set_selected(false);
@@ -250,7 +276,16 @@ pub fn close(ui: &Overlay) {
 }
 
 fn paint(ui: &Overlay, a: &Active) {
-    let r = a.selection.rect().unwrap_or_default();
+    let r = a
+        .selection
+        .rect()
+        .or_else(|| {
+            a.windows
+                .iter()
+                .copied()
+                .find(|r| r.contains(ui.get_px(), ui.get_py()))
+        })
+        .unwrap_or_default();
     let (w, h) = a.bounds;
     ui.set_l(r.x as f32 / w as f32);
     ui.set_t(r.y as f32 / h as f32);
@@ -433,8 +468,13 @@ fn pointer(ui: &Overlay, kind: i32, x: i32, y: i32) {
                 },
                 _ => Input::Move { monitor: 0, x, y },
             };
+            let click = kind == 2
+                && matches!(a.selection.phase(),Phase::Creating{anchor} if (anchor.0-x).abs()<3 && (anchor.1-y).abs()<3);
             if a.selection.handle(event) == Outcome::Cancelled {
                 return true;
+            }
+            if click && let Some(hit) = a.windows.iter().find(|r| r.contains(x, y)) {
+                a.selection.set_selection(0, *hit);
             }
         }
         paint(ui, a);
@@ -481,6 +521,46 @@ fn flush(ui: &Overlay) {
     }
 }
 fn action(ui: &Overlay, key: &str) {
+    if matches!(key, "size" | "resize" | "dismiss-size" | "full-screen") {
+        desktop(|d| {
+            let Some(a) = d.active.as_mut() else { return };
+            if key == "dismiss-size" {
+                ui.set_dimensions(false);
+                return;
+            }
+            if !a.marks.is_empty() || a.scan.is_some() {
+                ui.set_status("请先撤销标注".into());
+                return;
+            }
+            let r = a.selection.rect().unwrap_or_default();
+            let (bw, bh) = a.bounds;
+            if key == "size" {
+                ui.set_width_text(r.w.to_string().into());
+                ui.set_height_text(r.h.to_string().into());
+                ui.set_dimensions(true);
+                return;
+            }
+            let rect = if key == "full-screen" {
+                PxRect::new(0, 0, bw, bh)
+            } else {
+                let w = ui.get_width_text().parse::<i32>().unwrap_or(0);
+                let h = ui.get_height_text().parse::<i32>().unwrap_or(0);
+                if !(2..=bw).contains(&w) || !(2..=bh).contains(&h) {
+                    ui.set_status(format!("尺寸范围 2 × 2 至 {bw} × {bh}").into());
+                    return;
+                }
+                PxRect::new(r.x.min(bw - w), r.y.min(bh - h), w, h)
+            };
+            a.selection.set_selection(0, rect);
+            a.redo.clear();
+            ui.set_dimensions(false);
+            paint(ui, a);
+        });
+        if key == "full-screen" && ui.get_selected() {
+            commands::selected(ui)
+        }
+        return;
+    }
     if ui.get_typing() {
         desktop(|d| {
             let Some(a) = d.active.as_mut() else {

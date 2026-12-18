@@ -280,3 +280,30 @@ bool kiri_outline(void *view,uint32_t display,int w,int h,int x,int y,int width,
         MAX(NSMinY(safe),MIN(bottom,NSMaxY(safe)-size.height)))];
     return true;
 }
+
+// Return geometry only, front to back. Never copy titles into Rust or logs.
+size_t kiri_windows(CGDirectDisplayID display,int w,int h,int32_t *out,size_t maxCount) {
+    @autoreleasepool {
+        CGRect screen=CGDisplayBounds(display);
+        if (CGRectIsEmpty(screen)) return 0;
+        CGFloat sx=w/screen.size.width, sy=h/screen.size.height;
+        NSArray *windows=CFBridgingRelease(CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
+        size_t count=0;
+        for (NSDictionary *win in windows) {
+            if (count==maxCount) break;
+            if ([win[(id)kCGWindowOwnerPID] intValue]==getpid() || [win[(id)kCGWindowLayer] intValue]!=0 ||
+                [win[(id)kCGWindowAlpha] doubleValue]<=0) continue;
+            CGRect rect;
+            if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)win[(id)kCGWindowBounds],&rect)) continue;
+            rect=CGRectIntersection(screen,rect);
+            if (CGRectIsEmpty(rect) || rect.size.width<16 || rect.size.height<16) continue;
+            out[0]=lround((CGRectGetMinX(rect)-screen.origin.x)*sx);
+            out[1]=lround((CGRectGetMinY(rect)-screen.origin.y)*sy);
+            out[2]=lround((CGRectGetMaxX(rect)-screen.origin.x)*sx)-out[0];
+            out[3]=lround((CGRectGetMaxY(rect)-screen.origin.y)*sy)-out[1];
+            out+=4; count++;
+        }
+        return count;
+    }
+}
