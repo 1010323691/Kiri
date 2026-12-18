@@ -1,5 +1,5 @@
 use super::*;
-const MODELS: &[(&str, &str)] = &[
+pub(super) const MODELS: &[(&str, &str)] = &[
     (
         "PP-OCRv6_small_det.mnn",
         "2c6277abbbddb4c77a790f4650cdd7f8ab33512db38fac372ed5471538070619",

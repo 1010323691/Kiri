@@ -11,7 +11,7 @@ fn sign(identity: &str, path: &Path) -> Result<()> {
     );
     Ok(())
 }
-pub fn build(diagnostic: bool) -> Result<()> {
+pub fn build(diagnostic: bool) -> Result<std::path::PathBuf> {
     ensure!(cfg!(target_os = "macos"), "requires macOS");
     let id = std::env::var("KIRI_SIGNING_IDENTITY").context("KIRI_SIGNING_IDENTITY required")?;
     ensure!(
@@ -57,6 +57,7 @@ pub fn build(diagnostic: bool) -> Result<()> {
         }),
         mac.join("kiri-slint"),
     )?;
+    fs::copy("LICENSE", resources.join("Kiri-LICENSE"))?;
     fs::copy("src-tauri/icons/icon.icns", resources.join("icon.icns"))?;
     for name in [
         "PP-OCRv6_small_det.mnn",
@@ -89,5 +90,5 @@ pub fn build(diagnostic: bool) -> Result<()> {
     );
     let _ = stage.keep();
     println!("{}", app.canonicalize()?.display());
-    Ok(())
+    Ok(app)
 }

@@ -1,4 +1,5 @@
 mod bundle;
+mod package;
 mod prepare;
 mod trace;
 use anyhow::{Context, Result, bail, ensure};
@@ -186,8 +187,13 @@ fn main() -> Result<()> {
             );
         }
         Some("trace") => trace::report(&args.next().context("trace FILE_PREFIX")?)?,
-        Some("mac-bundle") => bundle::build(false)?,
-        Some("mac-probe") => bundle::build(true)?,
+        Some("package") => package::package(args.any(|s| s == "--offline"))?,
+        Some("mac-bundle") => {
+            bundle::build(false)?;
+        }
+        Some("mac-probe") => {
+            bundle::build(true)?;
+        }
         Some("gate" | "release-gate") => {
             let release = std::env::args().nth(1).as_deref() == Some("release-gate");
             let folder = args.next().unwrap_or_else(|| "target/evidence".into());
@@ -212,7 +218,10 @@ fn main() -> Result<()> {
             if blocked && release {
                 bail!("Cross-platform release blocked");
             }
-            ensure!(!blocked, "macOS evidence incomplete or outside original thresholds. Development authorized separately.");
+            ensure!(
+                !blocked,
+                "macOS evidence incomplete or outside original thresholds. Development authorized separately."
+            );
             ensure!(
                 Command::new("git")
                     .args(["status", "--porcelain"])
@@ -224,7 +233,7 @@ fn main() -> Result<()> {
             println!("Numerical checks complete. Inspect the presentation traces before sign-off.");
         }
         _ => bail!(
-            "cargo xtask prepare TARGET [--offline] | test | mac-bundle | gate [directory] | release-gate [directory]"
+            "cargo xtask prepare TARGET [--offline] | test | package [--offline] | mac-bundle | gate [directory] | release-gate [directory]"
         ),
     }
     Ok(())
