@@ -4,6 +4,8 @@ pub type Point = (i32, i32);
 #[derive(Clone, Debug)]
 pub enum Mark {
     Box(PxRect),
+    Text(PxRect, String, f32),
+    Mask(PxRect, bool),
     Line(Point, Point),
     Arrow(Point, Point),
     Ink(Vec<Point>),
@@ -11,7 +13,8 @@ pub enum Mark {
 impl Mark {
     pub fn valid(&self) -> bool {
         match self {
-            Self::Box(r) => !r.is_empty(),
+            Self::Text(r, s, _) => !r.is_empty() && !s.trim().is_empty(),
+            Self::Box(r) | Self::Mask(r, _) => !r.is_empty(),
             Self::Line(a, b) | Self::Arrow(a, b) => a != b,
             Self::Ink(p) => p.len() > 1,
         }
@@ -25,7 +28,7 @@ impl Mark {
     fn path(&self, origin: PxRect, scale: f32, mut cmd: impl FnMut(char, f32, f32)) {
         let xy = |(x, y): Point| ((x - origin.x) as f32, (y - origin.y) as f32);
         match self {
-            Self::Box(r) => {
+            Self::Text(r, _, _) | Self::Box(r) | Self::Mask(r, _) => {
                 let (x, y) = xy((r.x, r.y));
                 let (right, bottom) = xy((r.right(), r.bottom()));
                 cmd('M', x, y);
@@ -96,6 +99,32 @@ impl Mark {
                 },
                 color,
                 width,
+            },
+            Self::Text(m, s, size) => AnnotationMark::Text {
+                id,
+                text: s.clone(),
+                rect: AnnotationRect {
+                    x: (m.x - rect.x).into(),
+                    y: (m.y - rect.y).into(),
+                    width: m.w.into(),
+                    height: m.h.into(),
+                },
+                color,
+                background: TextBackground::Transparent,
+                font_size: (*size).into(),
+                label_direction: None,
+            },
+            Self::Mask(m, blur) => AnnotationMark::Mosaic {
+                id,
+                points: vec![point((m.x, m.y)), point((m.right(), m.bottom()))],
+                brush_diameter: width * 6.,
+                intensity: MosaicIntensity::Standard,
+                style: if *blur {
+                    MosaicStyle::Blur
+                } else {
+                    MosaicStyle::Pixel
+                },
+                shape: Some(MosaicShape::Rectangle),
             },
             Self::Line(a, b) => AnnotationMark::Line {
                 id,

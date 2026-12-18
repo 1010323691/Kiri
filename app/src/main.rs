@@ -39,6 +39,9 @@ struct Active {
     selection: SelectionMachine,
     motion: Motion,
     marks: Vec<Mark>,
+    revision: u64,
+    baking: bool,
+    textbox: Option<PxRect>,
     redo: Vec<Mark>,
     ink: Vec<(i32, i32)>,
     anchor: Option<(i32, i32)>,
@@ -121,6 +124,9 @@ fn receive(ui: &Overlay, reply: Reply) {
                     selection: SelectionMachine::new(vec![bounds], vec![12]),
                     motion: Motion::default(),
                     marks: vec![],
+                    revision: 0,
+                    baking: false,
+                    textbox: None,
                     redo: vec![],
                     ink: vec![],
                     anchor: None,
@@ -180,6 +186,9 @@ fn receive(ui: &Overlay, reply: Reply) {
                 }
                 let a = d.active.as_mut()?;
                 a.pixels = Some(data);
+                if !a.marks.is_empty() {
+                    refresh_marks(ui, a);
+                }
                 a.deferred.take()
             });
             if let Some(key) = pending {
@@ -210,6 +219,9 @@ pub fn close(ui: &Overlay) {
         1, 1,
     )));
     ui.set_marks(Default::default());
+    ui.set_baked(Default::default());
+    ui.set_typing(false);
+    ui.set_content(Default::default());
     ui.set_selected(false);
     ui.set_drawing(false);
     ui.set_magnify(false);
@@ -232,8 +244,60 @@ fn paint(ui: &Overlay, a: &Active) {
     ui.set_magnify(a.selection.phase() == Phase::Idle);
     ui.set_status(format!("{} × {}    {}", r.w, r.h, a.color).into());
 }
-fn refresh_marks(ui: &Overlay, a: &Active) {
+fn refresh_marks(ui: &Overlay, a: &mut Active) {
+    a.revision = a.revision.wrapping_add(1);
     if let Some(rect) = a.selection.rect() {
+        // Rasterize only committed edits. Keep at most one in-flight job per
+        // session and coalesce intermediate revisions while it runs.
+        if a.marks
+            .iter()
+            .any(|m| matches!(m, Mark::Mask(..) | Mark::Text(..)))
+        {
+            let Some(frame) = a.pixels.clone() else {
+                return;
+            };
+            if a.baking {
+                return;
+            }
+            a.baking = true;
+            let (ticket, rev, marks) = (a.ticket, a.revision, a.marks.clone());
+            let scale = ui.window().scale_factor();
+            let weak = ui.as_weak();
+            std::thread::spawn(move || {
+                let result = render::Export::crop(&frame, rect, &marks, scale).map(|out| {
+                    let data = out.rendered;
+                    slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                        data.as_raw(),
+                        data.width(),
+                        data.height(),
+                    )
+                });
+                let _ = weak.upgrade_in_event_loop(move |u| {
+                    desktop(|d| {
+                        if !d.sessions.accepts(ticket) {
+                            return;
+                        }
+                        let Some(active) = d.active.as_mut() else {
+                            return;
+                        };
+                        active.baking = false;
+                        if active.revision != rev {
+                            refresh_marks(&u, active);
+                            return;
+                        }
+                        match result {
+                            Ok(buffer) => {
+                                u.set_baked(slint::Image::from_rgba8(buffer));
+                                u.set_marks(Default::default());
+                            }
+                            Err(_) => u.set_status("预览失败，请撤销后重试".into()),
+                        }
+                    })
+                });
+            });
+            return;
+        }
+        ui.set_baked(Default::default());
         ui.set_marks(
             a.marks
                 .iter()
@@ -249,6 +313,9 @@ fn pointer(ui: &Overlay, kind: i32, x: i32, y: i32) {
         let Some(a) = d.active.as_mut() else {
             return false;
         };
+        if a.textbox.is_some() {
+            return false;
+        }
         if a.scan.is_some() {
             return kind == 3;
         }
@@ -278,6 +345,9 @@ fn pointer(ui: &Overlay, kind: i32, x: i32, y: i32) {
                         y.clamp(rect.y, rect.bottom()),
                     );
                     let mark = match tool.as_str() {
+                        "mosaic" | "blur" => {
+                            Mark::Mask(PxRect::from_corners(start, end), tool == "blur")
+                        }
                         "line" => Mark::Line(start, end),
                         "arrow" => Mark::Arrow(start, end),
                         "ink" => {
@@ -289,7 +359,23 @@ fn pointer(ui: &Overlay, kind: i32, x: i32, y: i32) {
                         _ => Mark::Box(PxRect::from_corners(start, end)),
                     };
                     if kind == 2 {
-                        if mark.valid()
+                        if tool == "text" {
+                            let scale = ui.window().scale_factor();
+                            let mut r = PxRect::from_corners(start, end);
+                            if r.w < (30. * scale) as i32 || r.h < (24. * scale) as i32 {
+                                r.w = rect.w.min((280. * scale) as i32);
+                                r.h = rect.h.min((88. * scale) as i32);
+                                r.x = start.0.min(rect.right() - r.w);
+                                r.y = start.1.min(rect.bottom() - r.h);
+                            }
+                            a.textbox = Some(r);
+                            ui.set_tx(r.x as f32 / scale);
+                            ui.set_ty(r.y as f32 / scale);
+                            ui.set_tw(r.w as f32 / scale);
+                            ui.set_th(r.h as f32 / scale);
+                            ui.set_content(Default::default());
+                            ui.set_typing(true);
+                        } else if mark.valid()
                             && a.marks.len() < 2048
                             && mark.samples() + a.marks.iter().map(Mark::samples).sum::<usize>()
                                 <= 100000
@@ -379,6 +465,42 @@ fn flush(ui: &Overlay) {
     }
 }
 fn action(ui: &Overlay, key: &str) {
+    if ui.get_typing() {
+        desktop(|d| {
+            let Some(a) = d.active.as_mut() else {
+                return;
+            };
+            let Some(r) = a.textbox else {
+                return;
+            };
+            if key == "apply-text" && !ui.get_content().trim().is_empty() {
+                let s = ui.get_content().to_string();
+                let units: usize = a
+                    .marks
+                    .iter()
+                    .filter_map(|m| {
+                        if let Mark::Text(_, s, _) = m {
+                            Some(s.encode_utf16().count())
+                        } else {
+                            None
+                        }
+                    })
+                    .sum();
+                if s.encode_utf16().count() + units > 65536 || a.marks.len() >= 2048 {
+                    ui.set_status("标注内容超过上限".into());
+                    return;
+                }
+                a.marks
+                    .push(Mark::Text(r, s, 18. * ui.window().scale_factor()));
+                a.redo.clear();
+                refresh_marks(ui, a);
+            }
+            a.textbox = None;
+            ui.set_typing(false);
+            ui.set_content(Default::default());
+        });
+        return;
+    }
     if key == "cancel" {
         close(ui);
         return;
@@ -413,7 +535,9 @@ fn action(ui: &Overlay, key: &str) {
             return false;
         }
         match key {
-            "rect" | "line" | "arrow" | "ink" => ui.set_tool(key.into()),
+            "rect" | "line" | "arrow" | "ink" | "text" | "mosaic" | "blur" => {
+                ui.set_tool(key.into())
+            }
             "move" if a.marks.is_empty() => {
                 a.redo.clear();
                 ui.set_tool(key.into());

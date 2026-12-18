@@ -21,6 +21,7 @@ arboard = "3.7"
 xcap = "0.9.11"
 image = { version = "0.25", default-features = false, features = ["png"] }
 slint = {version="=1.19.1",default-features=false,features=["std","compat-1-2","backend-winit","unstable-winit-030","renderer-femtovg-wgpu","renderer-software","unstable-wgpu-30"]}
+cosmic-text = { version = "0.14", default-features = false, features = ["std", "swash"] }
 
 [build-dependencies]
 slint-build = "=1.19.1"

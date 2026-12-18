@@ -82,7 +82,24 @@ pub fn run_probe() -> anyhow::Result<()> {
             let a = d.active.as_ref().unwrap();
             assert_eq!(a.marks[3].samples(), 1002);
         });
-        slint::Timer::single_shot(Duration::from_millis(150), move || {
+        ui.invoke_action("text".into());
+        ui.invoke_input(1, 0.25, 0.25);
+        ui.invoke_input(2, 0.45, 0.45);
+        assert!(ui.get_typing());
+        ui.set_content("中文\nKiri".into());
+        ui.invoke_action("apply-text".into());
+        assert!(!ui.get_typing());
+        for key in ["blur", "mosaic"] {
+            ui.invoke_action(key.into());
+            ui.invoke_input(1, 0.4, 0.4);
+            ui.invoke_input(2, 0.5, 0.5);
+        }
+        ui.invoke_action("undo".into());
+        ui.invoke_action("redo".into());
+        slint::Timer::single_shot(Duration::from_millis(900), move || {
+            assert_eq!(ui.get_baked().size().width, 2304);
+            assert_eq!(slint::Model::row_count(&ui.get_marks()), 0);
+            ui.invoke_action("undo".into());
             ui.invoke_action("cancel".into());
             assert!(!ui.get_selected() && ui.get_frame().size().width == 1);
             let next = desktop(|d| d.sessions.start());
@@ -92,6 +109,7 @@ pub fn run_probe() -> anyhow::Result<()> {
             assert_eq!(ui.get_w(), 0.);
             assert_eq!(slint::Model::row_count(&ui.get_marks()), 0);
             slint::Timer::single_shot(Duration::from_millis(250), move || {
+                assert_eq!(ui.get_baked().size().width, 0);
                 close(&ui);
                 slint::quit_event_loop().unwrap();
             });

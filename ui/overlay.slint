@@ -13,6 +13,7 @@ export component Overlay inherits Window {
     background: #101214;
     in property<bool> sessions;
     in property <image> frame;
+    in property <image> baked;
     in property <int> px;
     in property <int> py;
     in property <bool> magnify;
@@ -88,6 +89,7 @@ export component Overlay inherits Window {
     }
     Rectangle {
         x:root.a; y:root.b; width:root.c; height:root.d; clip:true;
+        if root.baked.width>0:Image {x:0px;y:0px;width:100%;height:100%;source:root.baked;image-fit:fill;}
         for mark in root.marks: Stroke {shape:mark;}
         if root.drawing: Stroke {shape:root.draft;}
     }
@@ -119,20 +121,57 @@ export component Overlay inherits Window {
         Text {text:root.status; color:white; font-size:13px; horizontal-alignment:center; vertical-alignment:center;}
     }
 
+    in property<bool> typing;
+    in-out property<string> content;
+    in property<float> tx;
+    in property<float> ty;
+    in property<float> tw;
+    in property<float> th;
+    changed typing => {
+        if self.typing { input-text.focus(); } else {focus.focus();}
+    }
     // Keep the toolbar instantiated through selection changes.
     bar := Rectangle {
-        visible:root.selected;
-        width:min(root.width - 12px, root.sessions ? 831px : 713px); height:40px;
+        visible:root.selected && !root.typing;
+        width:min(root.width - 12px, root.sessions ? 1008px : 890px); height:40px;
         x:clamp(root.a + root.c - self.width, 6px, max(6px,root.width - self.width - 6px));
         y:root.b + root.d + 52px <= root.height ? root.b + root.d + 8px : max(6px, root.b - 48px);
         background:#151c28; border-radius:10px;
-        for item[i] in [{key:"move",label:"调整"},{key:"rect",label:"矩形"},{key:"line",label:"直线"},{key:"arrow",label:"箭头"},{key:"ink",label:"画笔"},{key:"undo",label:"撤销"},{key:"redo",label:"重做"},{key:"ocr",label:"OCR"},{key:"qr",label:"扫码"},{key:"pin",label:"贴图"},{key:"record",label:"录屏"},{key:"scroll",label:"长图"},{key:"cancel",label:"取消"},{key:"done",label:"复制"}]: Rectangle {
-            visible:root.sessions || (i!=10 && i!=11);
-            property<length> pitch:(bar.width - 5px) / (root.sessions ? 14 : 12);
-            x:4px+(root.sessions || i<10 ? i : i - 2)*self.pitch; y:4px; width:self.pitch - 3px; height:32px; border-radius:6px;
+        for item[i] in [{key:"move",label:"调整"},{key:"rect",label:"矩形"},{key:"line",label:"直线"},{key:"arrow",label:"箭头"},{key:"ink",label:"画笔"},{key:"text",label:"文字"},{key:"mosaic",label:"马赛克"},{key:"blur",label:"模糊"},{key:"undo",label:"撤销"},{key:"redo",label:"重做"},{key:"ocr",label:"OCR"},{key:"qr",label:"扫码"},{key:"pin",label:"贴图"},{key:"record",label:"录屏"},{key:"scroll",label:"长图"},{key:"cancel",label:"取消"},{key:"done",label:"复制"}]: Rectangle {
+            visible:root.sessions || (i!=13 && i!=14);
+            property<length> pitch:(bar.width - 5px) / (root.sessions ? 17 : 15);
+            x:4px+(root.sessions || i<13 ? i : i - 2)*self.pitch; y:4px; width:self.pitch - 3px; height:32px; border-radius:6px;
             background:item.key=="done" ? #146ad6 : root.tool==item.key ? #38516d : hit.has-hover ? #303c4e : transparent;
             Text {text:item.label;color:white;font-size:13px;horizontal-alignment:center;vertical-alignment:center;}
             hit := TouchArea {clicked=>{root.action(item.key);}}
+        }
+    }
+    Rectangle {
+        visible:root.typing;
+        x:0px;y:0px;width:100%;height:100%;
+        TouchArea {clicked=>{root.action("apply-text");}}
+        Rectangle {
+            x:root.tx*1px;y:root.ty*1px;width:root.tw*1px;height:root.th*1px;
+            border-color:#297cfa;border-width:1px;clip:true;
+            input-text:=TextInput {
+                text<=>root.content;single-line:false;wrap:word-wrap;
+                font-size:18px;color:#ed364b;vertical-alignment:top;
+                key-pressed(e)=>{
+                    if e.text==Key.Escape {root.action("drop-text");return accept;}
+                    if e.modifiers.control && e.text==Key.Return {root.action("apply-text");return accept;}
+                    return reject;
+                }
+            }
+        }
+        Rectangle {
+            x:clamp(root.tx*1px,4px,root.width - 152px);
+            y:root.ty*1px + root.th*1px + 38px<root.height ? (root.ty+root.th)*1px + 4px : max(0px,root.ty*1px - 38px);
+            width:148px;height:34px;background:#151c28;border-radius:6px;
+            for item[i] in ["取消","应用文字"]:Rectangle {
+                x:4px + i*72px;y:3px;width:68px;height:28px;border-radius:4px;background:i==1 ? #146ad6 : transparent;
+                Text{text:item;font-size:13px;color:white;horizontal-alignment:center;vertical-alignment:center;}
+                TouchArea{clicked=>{root.action(i==1 ? "apply-text" : "drop-text");}}
+            }
         }
     }
 }

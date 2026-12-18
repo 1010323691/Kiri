@@ -1,3 +1,4 @@
+mod text;
 mod vector;
 use anyhow::{Result, ensure};
 use image::{ImageFormat, RgbaImage};
@@ -40,7 +41,7 @@ impl Export {
             },
             marks: Vec::new(),
         };
-        let mut surface = PixmapMut::from_bytes(rendered.as_mut(), w, h).unwrap();
+
         let mut paint = Paint::default();
         paint.set_color_rgba8(237, 54, 75, 255);
         let stroke = Stroke {
@@ -48,10 +49,42 @@ impl Export {
             ..Default::default()
         };
         for (i, m) in marks.iter().enumerate() {
-            let Some(path) = m.raster(rect, scale) else {
-                continue;
-            };
-            surface.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            if let Mark::Text(r, s, size) = m {
+                text::draw(
+                    &mut rendered,
+                    PxRect::new(r.x - rect.x, r.y - rect.y, r.w, r.h),
+                    s,
+                    *size,
+                )?;
+            } else if let Mark::Mask(region, blur) = m {
+                let local = PxRect::new(region.x - rect.x, region.y - rect.y, region.w, region.h);
+                ensure!(
+                    local.clamp_to(w as _, h as _) == local && !local.is_empty(),
+                    "Invalid mask"
+                );
+                let (x, y, mw, mh) = (
+                    local.x as u32,
+                    local.y as u32,
+                    local.w as u32,
+                    local.h as u32,
+                );
+                let area = image::imageops::crop_imm(&rendered, x, y, mw, mh);
+                let size = (12. * scale).round().max(1.) as u32;
+                let patch = if *blur {
+                    image::imageops::fast_blur(&area.to_image(), size as f32 * 0.65)
+                } else {
+                    let tiles =
+                        image::imageops::thumbnail(&*area, mw.div_ceil(size), mh.div_ceil(size));
+                    image::imageops::resize(&tiles, mw, mh, image::imageops::FilterType::Nearest)
+                };
+                image::imageops::replace(&mut rendered, &patch, x.into(), y.into());
+            } else {
+                let Some(path) = m.raster(rect, scale) else {
+                    continue;
+                };
+                let mut surface = PixmapMut::from_bytes(rendered.as_mut(), w, h).unwrap();
+                surface.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
             document
                 .marks
                 .push(m.project((i + 1) as f64, rect, stroke.width.into()));
@@ -127,6 +160,29 @@ mod tests {
         assert_eq!(
             image::open(reopened.asset_url(asset)).unwrap().to_rgba8(),
             out.rendered
+        );
+    }
+}
+
+#[test]
+fn masks_stay_in_crop_and_roundtrip_as_editable_shapes() {
+    let src = RgbaImage::from_fn(160, 96, |x, y| {
+        image::Rgba([((x + y) % 2 * 255) as u8, 0, 0, 255])
+    });
+    for blur in [false, true] {
+        let out = Export::crop(
+            &src,
+            PxRect::new(12, 16, 110, 68),
+            &[Mark::Mask(PxRect::new(20, 24, 72, 56), blur)],
+            2.,
+        )
+        .unwrap();
+        assert_ne!(out.rendered.get_pixel(35, 35), out.source.get_pixel(35, 35));
+        assert_eq!(out.rendered.get_pixel(7, 20), out.source.get_pixel(7, 20));
+        let doc =
+            AnnotationDocument::from_json(&serde_json::to_string(&out.document).unwrap()).unwrap();
+        assert!(
+            matches!(&doc.marks[0],AnnotationMark::Mosaic{points,shape:Some(MosaicShape::Rectangle),..} if points[0].x==8. && points[1].y==64.)
         );
     }
 }
