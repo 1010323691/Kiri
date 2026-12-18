@@ -51,8 +51,17 @@ function markdownTargetPath(destination) {
   return destination.replace(/^<|>$/g, "").split(/[?#]/, 1)[0];
 }
 
-test("the repository has one canonical Tauri and Cargo project", () => {
-  for (const obsoletePath of ["Cargo.toml", "Cargo.lock", "crates", "tauri-app"]) {
+test("the native workspace keeps the canonical src-tauri project independent", () => {
+  const manifest = readFileSync(join(repositoryRoot, "Cargo.toml"), "utf8");
+  assert.match(manifest, /^\[workspace\]$/m);
+  assert.doesNotMatch(manifest, /^\[package\]$/m);
+  const paths = key => JSON.parse(manifest.match(new RegExp(`^${key}\\s*=\\s*(\\[[^\\]]*\\])`, "m"))[1]);
+  assert.deepEqual(paths("members").sort(), ["app", "core", "xtask"]);
+  assert.ok(paths("exclude").includes("src-tauri"));
+  for (const dir of ["", "src-tauri"]) {
+    assert.ok(existsSync(join(repositoryRoot, dir, "Cargo.lock")));
+  }
+  for (const obsoletePath of ["crates", "tauri-app"]) {
     assert.equal(
       existsSync(join(repositoryRoot, obsoletePath)),
       false,
