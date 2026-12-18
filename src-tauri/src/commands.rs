@@ -2531,6 +2531,7 @@ fn create_overlay_window(
     screen_frame: Rect,
     backing_scale: f64,
     capture_token: &str,
+    preload: bool,
 ) -> anyhow::Result<String> {
     let label = "overlay".to_string();
     // Tauri inner_size/position are LOGICAL (points on macOS, DIPs on
@@ -2554,10 +2555,17 @@ fn create_overlay_window(
     // configured, so the first map cannot inherit a window-manager frame offset.
     #[cfg(target_os = "linux")]
     let builder = builder.visible(false);
-    // Build visible on macOS: showing a newly created hidden WKWebView can race
-    // initialization and leave the page blank.
+    // Order the transparent preload without making it key. The native
+    // selection must retain pointer capture until the user releases.
+    let builder = if preload { builder.visible(false).focused(false) } else { builder };
     log::info!("create_overlay_window: building webview label={label}");
     let window = builder.build()?;
+    if preload {
+        if let Err(e) = window.set_ignore_cursor_events(true) {
+            let _ = window.close();
+            return Err(e.into());
+        }
+    }
     log::info!("create_overlay_window: webview built label={label}");
     log::info!("create_overlay_window: placing window label={label}");
     if let Err(error) = platform::place_transient_window(&window, screen_frame, backing_scale) {
@@ -2592,6 +2600,21 @@ fn create_overlay_window(
     #[cfg(target_os = "macos")]
     log::info!("create_overlay_window: ordered over active full-screen Space without activation label={label}");
     Ok(label)
+}
+
+#[tauri::command]
+pub async fn native_editor_region(window: WebviewWindow, capture_id: uuid::Uuid) -> Result<String, String> {
+    if window.label() != "overlay" { return Err("invalid overlay".into()); }
+    fast::wait_region(capture_id).await
+}
+
+#[tauri::command]
+pub fn native_editor_context(window: WebviewWindow, app: AppHandle, capture_id: uuid::Uuid) -> Result<CaptureContextDto, String> {
+    if window.label() != "overlay" { return Err("invalid overlay".into()); }
+    let state = app.state::<AppState>();
+    let capture = state.capture.lock().unwrap();
+    capture.session.as_ref().filter(|s| s.capture_id == capture_id)
+        .map(capture_context).ok_or_else(|| "expired overlay".into())
 }
 
 #[tauri::command]
@@ -2782,6 +2805,7 @@ pub(crate) fn open_capture_link(
 }
 
 pub(crate) fn invalidate_capture_resources(app: &AppHandle, session: &CaptureSession) {
+    fast::clear_preload(session.capture_id);
     crate::fast_capture::dismiss(session.capture_id);
     let state = app.state::<AppState>();
     for label in &session.overlay_labels {

@@ -240,7 +240,7 @@ function windowHandler(filename, name, overrides = {}) {
   assert.ok(handler);
   const calls = [];
   const action = name => () => calls.push(name);
-  const context = { isTextComposition, frameLoaded: true, document: { querySelector: () => null }, completionLock: { locked: false },
+  const context = { isTextComposition, frameLoaded: true, released: true, preload: null, document: { querySelector: () => null }, completionLock: { locked: false },
     colorPicker: { onCopyKeyDown: () => false },
     qrRequestRef: { current: null }, readOnlyRef: { current: false }, closeQr: action("closeQr"),
     phaseRef: { current: "annotating" }, tool: "select",

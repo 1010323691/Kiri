@@ -13,6 +13,11 @@ target-specific helper. No checkout of the original private projects is needed.
 - Direct OCR and recording shortcuts use the original UI.
 
 The host starts PNG encoding off the input thread after the helper shows the frame.
+On macOS it then prepares a transparent, click-through editor while Slint
+retains the pointer. A capture-scoped channel retains the final region even
+when the user releases before the page subscribes. The editor measures the
+toolbar without staging an annotation. Other platforms still open on release.
+The overlay route suspends at the React root to avoid an empty fallback delay.
 Slint keeps the selection visible until the WebView loads its image and crosses two
 animation frames. The dismissal is scoped to the capture UUID and returns any
 Enter/Escape queued by Slint. A missing editor acknowledgement times out after 10 s.
@@ -24,6 +29,14 @@ The next attempt uses software. Two consecutive failures disable the helper
 until restart. A private shared mapping holds up to 4096 × 2304 RGBA pixels.
 Larger frames or unavailable mappings use the inherited pipe. The helper
 never receives library paths, credentials or file write instructions.
+
+## Measuring handoff
+
+Launch with `RUST_LOG=kiri_lib::commands::fast=info,kiri_lib::fast_capture=info`
+to time PNG encoding, WebView construction, remaining preparation on release,
+region delivery and native dismissal. The last three are cumulative milestones,
+not durations to sum. Native dismissal includes two animation frames and the
+helper response. It is not a measurement of the display scanning out pixels.
 
 ## Checks
 
