@@ -37,10 +37,26 @@ export component Overlay inherits Window {
     }
     out property <float> frame-w: desktop.width / 1px;
     out property <float> frame-h: desktop.height / 1px;
-    Rectangle {height: root.b; background:#0007;}
-    Rectangle {y:root.b + root.d; height:parent.height - self.y; background:#0007;}
-    Rectangle {y:root.b; height:root.d; width:root.a; background:#0007;}
-    Rectangle {y:root.b; height:root.d; x:root.a + root.c; width:parent.width - self.x; background:#0007;}
+    // Slint centres a sized child on any axis without an explicit origin.
+    // Anchor every strip so they tile the complement of the selection once.
+    Rectangle {
+        x: 0px; y: 0px; width: root.width; height: root.b;
+        background: #0007;
+    }
+    Rectangle {
+        x: 0px; y: root.b + root.d;
+        width: root.width; height: max(0px, root.height - self.y);
+        background: #0007;
+    }
+    Rectangle {
+        x: 0px; y: root.b; width: root.a; height: root.d;
+        background: #0007;
+    }
+    Rectangle {
+        x: root.a + root.c; y: root.b;
+        width: max(0px, root.width - self.x); height: root.d;
+        background: #0007;
+    }
     if root.w > 0: Rectangle {
         x:root.a; y:root.b; width:root.c; height:root.d;
         border-width:1px; border-color:#53c8ff;
@@ -418,6 +434,7 @@ fn frozen_frame_matches_window_on_scaled_displays() {
             40,
         );
     }
+    let original = image.clone();
     ui.set_frame(slint::Image::from_rgb8(image));
     ui.show().unwrap();
     for scale_factor in [2.0, 1.5, 1.0] {
@@ -437,6 +454,45 @@ fn frozen_frame_matches_window_on_scaled_displays() {
                     (x >= width / 2, y >= height / 2),
                     "scale={scale_factor} at {x},{y}, pixel={p:?}"
                 );
+            }
+        }
+        // Non-centred, edge-aligned, full-screen and empty selections.
+        for (left, top, w, h) in [
+            (3, 3, 7, 8),
+            (0, 0, 9, 10),
+            (8, 6, 8, 10),
+            (0, 0, 16, 16),
+            (0, 0, 0, 0),
+        ] {
+            ui.set_l(left as f32 / 16.);
+            ui.set_t(top as f32 / 16.);
+            ui.set_w(w as f32 / 16.);
+            ui.set_h(h as f32 / 16.);
+            ui.window().request_redraw();
+            assert!(surface.draw_if_needed(|renderer| {
+                renderer.render(&mut out, width);
+            }));
+            // Skip top HUD and sample away from borders. Blue is uniform
+            // across the entire test frame, so double shading is detectable.
+            for row in 2..16 {
+                for col in 0..16 {
+                    let x = (2 * col + 1) * width / 32;
+                    let y = (2 * row + 1) * height / 32;
+                    let inside = (left..left + w).contains(&col) && (top..top + h).contains(&row);
+                    let pixel = out[y * width + x];
+                    if inside {
+                        assert_eq!(
+                            pixel,
+                            original.as_slice()[y * width + x],
+                            "selection darkened at {x},{y}"
+                        );
+                    } else {
+                        assert!(
+                            (19..=23).contains(&pixel.b),
+                            "expected one shade at {x},{y} scale={scale_factor}, got {pixel:?}"
+                        );
+                    }
+                }
             }
         }
     }
