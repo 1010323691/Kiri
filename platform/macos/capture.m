@@ -163,10 +163,55 @@ void kiri_remember_origin(void) {
 void kiri_restore_origin(void) {
     NSRunningApplication *target = origin;
     origin = nil;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!target || target.terminated || NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != NSRunningApplication.currentApplication.processIdentifier) return;
-        [target activateWithOptions:0];
-    });
+    NSRunningApplication *selfApp = NSRunningApplication.currentApplication;
+    if (!target || target.terminated || target.processIdentifier == selfApp.processIdentifier ||
+        NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != selfApp.processIdentifier) return;
+    // Hand off while the frozen frame still covers the library. Never take
+    // focus back from an app the user switched to during capture.
+    [target activateWithOptions:0];
+}
+
+void kiri_focus_capture(void *rawView) {
+    NSWindow *window = ((__bridge NSView *)rawView).window;
+    if (!window) return;
+    [window makeKeyAndOrderFront:nil];
+    // Activation raises both the main and key windows. Keep both roles on
+    // the overlay so AppKit does not bring the library forward underneath it.
+    if (window.canBecomeMainWindow) [window makeMainWindow];
+    if (!NSApp.isActive) {
+        if (@available(macOS 14.0, *)) {
+            [NSRunningApplication.currentApplication activateWithOptions:0];
+        } else {
+            [NSRunningApplication.currentApplication activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+        }
+    }
+}
+
+void kiri_saved_position(double *x, double *y) {
+    NSScreen *screen = selectedScreen() ?: NSScreen.mainScreen;
+    NSRect work = screen.visibleFrame;
+    *x = NSMinX(work) + MAX(0, (NSWidth(work) - 360) / 2);
+    *y = NSMaxY(NSScreen.screens.firstObject.frame) - NSMaxY(work) + 20;
+}
+
+void kiri_place_saved(void *rawView, double height) {
+    NSWindow *window = ((__bridge NSView *)rawView).window;
+    NSScreen *screen = selectedScreen() ?: NSScreen.mainScreen;
+    if (!window || !screen) return;
+    NSRect work = screen.visibleFrame;
+    CGFloat x = NSMinX(work) + MAX(0, (NSWidth(work) - 360) / 2);
+    CGFloat scale = MAX(1, screen.backingScaleFactor);
+    NSRect frame = NSMakeRect(round(x * scale) / scale, NSMaxY(work) - 20 - height, 360, height);
+    window.animationBehavior = NSWindowAnimationBehaviorNone;
+    window.hidesOnDeactivate = NO;
+    window.level = NSStatusWindowLevel;
+    window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+        NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary;
+    // Slint applies min/max content sizes during first layout. Anchor the
+    // actual top edge, independently of the previous content height.
+    NSPoint top = NSMakePoint(NSMinX(frame), NSMaxY(frame));
+    if (!NSEqualPoints(top, NSMakePoint(NSMinX(window.frame), NSMaxY(window.frame))))
+        [window setFrameTopLeftPoint:top];
 }
 
 // Match the backing screen without entering or leaving a separate full-screen

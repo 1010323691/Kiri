@@ -144,6 +144,34 @@ fn main() -> anyhow::Result<()> {
         u.set_magnify(true);
         u.show()?;
         snap("modes", 1100, 680);
+        // Deliberately leave Rust motion unflushed. A first hover must sample
+        // the live physical pixel, including at the clipped desktop edges.
+        let mut pattern = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(2200, 1360);
+        for (i, p) in pattern.make_mut_slice().iter_mut().enumerate() {
+            *p = slint::Rgb8Pixel::new((i % 2200) as u8, (i / 2200) as u8, 103);
+        }
+        u.set_frame(slint::Image::from_rgb8(pattern));
+        for (name, x, y, cx, cy) in [
+            ("lens", 314, 301, 395, 382),
+            ("lens-start", 1, 1, 82, 82),
+            ("lens-origin", 0, 0, 81, 81),
+            ("lens-end", 1099, 679, 1016, 596),
+        ] {
+            u.set_at_origin(x == 0 && y == 0);
+            win.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                    position: slint::LogicalPosition::new(x as f32, y as f32),
+                });
+            snap(name, 1100, 680);
+            assert_eq!((u.get_sample_x(), u.get_sample_y()), (2 * x, 2 * y));
+            let rendered = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
+            assert_eq!(
+                rendered.get_pixel(cx, cy).0,
+                [(2 * x) as u8, (2 * y) as u8, 103]
+            );
+            assert_eq!(rendered.get_pixel(cx - 4, cy).0, [0, 170, 255]);
+        }
+        u.set_frame(img.clone());
         click(550., 65.);
         assert_eq!(u.get_mode(), 1);
         click(470., 65.);

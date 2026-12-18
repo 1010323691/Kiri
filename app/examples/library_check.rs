@@ -3,5 +3,9 @@
 #[path = "../src/main.rs"]
 mod desktop;
 fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).as_deref() == Some("--toast") {
+        return desktop::check_toast();
+    }
     desktop::check_library()
 }

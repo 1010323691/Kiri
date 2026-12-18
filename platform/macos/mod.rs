@@ -82,8 +82,42 @@ pub fn remember_origin() {
     unsafe { kiri_remember_origin() }
 }
 pub fn restore_origin() {
-    // AppKit defers activation to the next run loop turn.
+    // On the main thread, before ordering out the capture window.
     unsafe { kiri_restore_origin() }
+}
+
+pub fn focus_capture(window: &slint::winit_030::winit::window::Window) {
+    unsafe extern "C" {
+        fn kiri_focus_capture(view: *mut c_void);
+    }
+    with_view(window, |view| unsafe { kiri_focus_capture(view) });
+}
+
+pub fn saved_position() -> slint::LogicalPosition {
+    unsafe extern "C" {
+        fn kiri_saved_position(x: *mut f64, y: *mut f64);
+    }
+    let (mut x, mut y) = (0., 0.);
+    unsafe { kiri_saved_position(&mut x, &mut y) };
+    slint::LogicalPosition::new(x as f32, y as f32)
+}
+
+pub fn place_saved(window: &slint::winit_030::winit::window::Window, undo: bool) {
+    unsafe extern "C" {
+        fn kiri_place_saved(view: *mut c_void, height: f64);
+    }
+    with_view(window, |view| unsafe {
+        kiri_place_saved(view, if undo { 60. } else { 124. })
+    });
+}
+
+fn with_view(window: &slint::winit_030::winit::window::Window, f: impl FnOnce(*mut c_void)) {
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    if let Ok(handle) = window.window_handle()
+        && let RawWindowHandle::AppKit(handle) = handle.as_raw()
+    {
+        f(handle.ns_view.as_ptr());
+    }
 }
 
 pub fn setup_overlay(window: &slint::winit_030::winit::window::Window) {

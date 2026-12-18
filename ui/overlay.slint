@@ -32,6 +32,9 @@ export component Overlay inherits Window {
     }
     in property <image> frame;
     in property <image> baked;
+    // Sample the live pointer even when the first hover has no queued motion.
+    out property <int> sample-x: clamp(floor(root.cursor-x * root.frame.width / max(1px,root.width)),0,max(0,root.frame.width - 1));
+    out property <int> sample-y: clamp(floor(root.cursor-y * root.frame.height / max(1px,root.height)),0,max(0,root.frame.height - 1));
     in property <int> px;
     in property <int> py;
     in property <bool> magnify;
@@ -89,20 +92,28 @@ export component Overlay inherits Window {
             width:6px; height:6px; border-radius:3px; background:white;
         }
     }
-    if root.magnify && area.has-hover && !area.pressed: Rectangle {
-        x: area.mouse-x + 152px > root.width ? area.mouse-x - 146px : area.mouse-x + 18px;
-        y: area.mouse-y + 152px > root.height ? area.mouse-y - 146px : area.mouse-y + 18px;
+    if root.magnify && (area.has-hover || root.at-origin) && !area.pressed: Rectangle {
+        x: root.cursor-x + 152px > root.width ? root.cursor-x - 146px : root.cursor-x + 18px;
+        y: root.cursor-y + 152px > root.height ? root.cursor-y - 146px : root.cursor-y + 18px;
         width:126px; height:126px; background:#141920; border-radius:6px;
-        Image {
-            x:3px; y:3px; width:120px; height:120px; source:root.frame;
-            source-clip-x: max(0,min(root.px - 7,root.frame.width - 15));
-            source-clip-y: max(0,min(root.py - 7,root.frame.height - 15));
-            source-clip-width:15; source-clip-height:15; image-fit:fill; image-rendering:pixelated;
-        }
+        // Pad missing edge pixels instead of shifting the reticle.
         Rectangle {
-            x: 3px + 8px * (root.px - max(0,min(root.px - 7,root.frame.width - 15)));
-            y: 3px + 8px * (root.py - max(0,min(root.py - 7,root.frame.height - 15)));
-            width:8px; height:8px; border-width:1px; border-color:#00aaff;
+            x:3px; y:3px; width:120px; height:120px; clip:true;
+            Image {
+                source:root.frame;
+                source-clip-x:max(0,root.sample-x - 7);
+                source-clip-y:max(0,root.sample-y - 7);
+                source-clip-width:min(root.frame.width,root.sample-x + 8) - self.source-clip-x;
+                source-clip-height:min(root.frame.height,root.sample-y + 8) - self.source-clip-y;
+                x:8px * max(0,7 - root.sample-x);
+                y:8px * max(0,7 - root.sample-y);
+                width:8px * self.source-clip-width; height:8px * self.source-clip-height;
+                image-fit:fill; image-rendering:pixelated;
+            }
+            Rectangle {
+                x:56px; y:56px; width:8px; height:8px;
+                border-width:1px; border-color:#00aaff;
+            }
         }
     }
     Rectangle {
@@ -138,15 +149,19 @@ export component Overlay inherits Window {
         }
     }
     forward-focus: focus;
+    // Slint can report a hover exit on the exact window boundary.
+    in property <bool> at-origin;
+    private property <length> cursor-x: root.at-origin ? 0px : area.mouse-x;
+    private property <length> cursor-y: root.at-origin ? 0px : area.mouse-y;
     area := TouchArea {
         mouse-cursor: crosshair;
         pointer-event(e) => {
             if (e.kind == PointerEventKind.down || e.kind == PointerEventKind.up) {
-                root.input(e.button == PointerEventButton.right ? (e.kind == PointerEventKind.down ? 3 : 4) : (e.kind == PointerEventKind.down ? 1 : 2), self.mouse-x / root.width,self.mouse-y / root.height);
+                root.input(e.button == PointerEventButton.right ? (e.kind == PointerEventKind.down ? 3 : 4) : (e.kind == PointerEventKind.down ? 1 : 2), root.cursor-x / root.width,root.cursor-y / root.height);
             }
         }
         double-clicked=>{if root.selected && root.tool=="move" {root.action("done");}}
-        moved => { root.input(0,self.mouse-x / root.width,self.mouse-y / root.height); }
+        moved => { root.input(0,root.cursor-x / root.width,root.cursor-y / root.height); }
     }
     if root.magnify && !root.selected: Hud {
         x:clamp((root.width - self.width)/2 + root.mx,4px,root.width - self.width - 4px);
@@ -156,8 +171,8 @@ export component Overlay inherits Window {
             x:5px+i*78px;y:5px;width:76px;height:34px;border-radius:9px;
             background:root.mode==i?white:hit.has-hover?#fff2:transparent;
             HorizontalLayout {alignment:center;spacing:5px;
-                Image {width:14px;height:14px;source:item.icon;colorize:root.mode==i?#111:#fffb;}
-                Text {text:item.name;color:root.mode==i?#111:#fffb;vertical-alignment:center;font-size:11.5px;font-weight:650;}
+                Rectangle {width:14px;height:34px; Image {x:0px;y:10px;width:14px;height:14px;source:item.icon;colorize:root.mode==i?#111:#fffb;} }
+                Text {height:34px;text:item.name;color:root.mode==i?#111:#fffb;vertical-alignment:center;font-size:11.5px;font-weight:650;}
             }
             hit:=TouchArea {mouse-cursor:grab;private property<bool> dragged;
                 pointer-event(e)=>{if e.kind==PointerEventKind.down {self.dragged=false;}}

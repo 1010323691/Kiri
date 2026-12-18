@@ -57,7 +57,7 @@ struct Active {
     ink: Vec<(i32, i32)>,
     anchor: Option<(i32, i32)>,
     color: String,
-    deferred: Option<String>,
+    deferred: Option<(String, (i32, i32))>,
     #[cfg(target_os = "macos")]
     read: Option<Ticket>,
     #[cfg(target_os = "macos")]
@@ -207,6 +207,9 @@ fn receive(ui: &Overlay, reply: Reply) {
                 w.set_fullscreen(Some(
                     slint::winit_030::winit::window::Fullscreen::Borderless(w.current_monitor()),
                 ));
+                #[cfg(target_os = "macos")]
+                macos::focus_capture(w);
+                #[cfg(not(target_os = "macos"))]
                 w.focus_window();
                 w.request_redraw();
             });
@@ -239,20 +242,20 @@ fn receive(ui: &Overlay, reply: Reply) {
                 }
                 a.deferred.take()
             });
-            if let Some(key) = pending {
-                action(ui, &key);
+            if let Some((key, pixel)) = pending {
+                action_at(ui, &key, pixel);
             }
         }
     }
 }
 
 pub fn close(ui: &Overlay) {
+    #[cfg(target_os = "macos")]
+    macos::restore_origin();
     ui.window().with_winit_window(|w| {
         w.set_visible(false);
     });
     let _ = ui.hide();
-    #[cfg(target_os = "macos")]
-    macos::restore_origin();
     commands::clear();
     desktop(|d| {
         d.sessions.cancel();
@@ -281,6 +284,7 @@ pub fn close(ui: &Overlay) {
     ui.set_t(0.);
     ui.set_w(0.);
     ui.set_h(0.);
+    ui.set_at_origin(false);
     ui.set_px(0);
     ui.set_py(0);
 }
@@ -555,6 +559,15 @@ fn flush(ui: &Overlay) {
     }
 }
 fn action(ui: &Overlay, key: &str) {
+    let pixel = if key == "color" {
+        (ui.get_sample_x(), ui.get_sample_y())
+    } else {
+        (0, 0)
+    };
+    action_at(ui, key, pixel);
+}
+
+fn action_at(ui: &Overlay, key: &str, pixel: (i32, i32)) {
     if key == "choose-mode" {
         commands::choose(ui.get_mode());
         return;
@@ -724,11 +737,11 @@ fn action(ui: &Overlay, key: &str) {
             }
             "done" | "color" | "ocr" | "qr" | "pin" => {
                 let Some(data) = &a.pixels else {
-                    a.deferred = Some(key.to_owned());
+                    a.deferred = Some((key.to_owned(), pixel));
                     return false;
                 };
                 let job = if key == "color" {
-                    let [r, g, b, _] = data.get_pixel(ui.get_px() as _, ui.get_py() as _).0;
+                    let [r, g, b, _] = data.get_pixel(pixel.0 as _, pixel.1 as _).0;
                     Output::Text(format!("#{r:02X}{g:02X}{b:02X}"))
                 } else {
                     let Some(rect) = a.selection.rect().filter(|r| !r.is_empty()) else {
@@ -858,8 +871,20 @@ fn bind(ui: &Overlay) {
     let weak = ui.as_weak();
     ui.window().on_winit_window_event(move |_, event| {
         use slint::winit_030::{EventResult, winit::event::WindowEvent};
-        if matches!(event, WindowEvent::RedrawRequested) {
-            flush(&weak.unwrap());
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                let origin = position.x == 0.0 && position.y == 0.0;
+                let ui = weak.unwrap();
+                if origin != ui.get_at_origin() {
+                    ui.set_at_origin(origin);
+                    if origin {
+                        ui.invoke_input(0, 0.0, 0.0);
+                    }
+                }
+            }
+            WindowEvent::CursorLeft { .. } => weak.unwrap().set_at_origin(false),
+            WindowEvent::RedrawRequested => flush(&weak.unwrap()),
+            _ => {}
         }
         EventResult::Propagate
     });
@@ -1192,4 +1217,25 @@ pub fn check_region() -> anyhow::Result<()> {
     });
     slint::run_event_loop_until_quit()?;
     t.join().unwrap()
+}
+
+#[cfg(all(feature = "probe", target_os = "macos"))]
+pub fn check_toast() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let _overlay = initialize(temp.path().join("library"))?;
+    slint::Timer::single_shot(std::time::Duration::from_millis(50), || {
+        macos::remember_origin();
+        feedback::saved(
+            uuid::Uuid::nil(),
+            image::RgbaImage::new(160, 90),
+            "160 × 90".into(),
+        )
+        .unwrap();
+    });
+    slint::Timer::single_shot(std::time::Duration::from_secs(3), || {
+        feedback::dismiss();
+        slint::quit_event_loop().unwrap();
+    });
+    slint::run_event_loop_until_quit()?;
+    Ok(())
 }

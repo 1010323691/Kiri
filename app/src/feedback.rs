@@ -90,6 +90,8 @@ pub fn saved(
                                 dismiss();
                             } else {
                                 card.set_undo(true);
+                                #[cfg(target_os = "macos")]
+                                position_saved(&card);
                             }
                         }
                     }
@@ -111,11 +113,11 @@ pub fn saved(
         }
     });
     #[cfg(target_os = "macos")]
-    macos::remember_origin();
-    let shown = ui.show();
+    position_saved(&ui);
+    ui.show()?;
     #[cfg(target_os = "macos")]
-    macos::restore_origin();
-    shown?;
+    anchor_saved(&ui);
+    #[cfg(not(target_os = "macos"))]
     ui.window().with_winit_window(|w| {
         if let Some(m) = w.current_monitor() {
             let p = m.position();
@@ -149,4 +151,19 @@ pub fn saved(
     );
     TOAST.set(Some((ui, timer)));
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn position_saved(ui: &ToastWindow) {
+    let undo = ui.get_undo();
+    ui.window()
+        .set_size(slint::LogicalSize::new(360., if undo { 60. } else { 124. }));
+    ui.window().set_position(macos::saved_position());
+    anchor_saved(ui);
+}
+
+#[cfg(target_os = "macos")]
+fn anchor_saved(ui: &ToastWindow) {
+    ui.window()
+        .with_winit_window(|w| macos::place_saved(w, ui.get_undo()));
 }
