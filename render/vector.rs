@@ -5,6 +5,7 @@ pub type Point = (i32, i32);
 pub enum Mark {
     Box(PxRect),
     Text(PxRect, String, f32),
+    Label(PxRect, String, f32, Option<u16>),
     Mask(PxRect, bool),
     Line(Point, Point),
     Arrow(Point, Point),
@@ -13,6 +14,11 @@ pub enum Mark {
 impl Mark {
     pub fn valid(&self) -> bool {
         match self {
+            Self::Label(r, s, _, n) => {
+                !r.is_empty()
+                    && !s.trim().is_empty()
+                    && (n.is_some() || s.encode_utf16().count() <= 512)
+            }
             Self::Text(r, s, _) => !r.is_empty() && !s.trim().is_empty(),
             Self::Box(r) | Self::Mask(r, _) => !r.is_empty(),
             Self::Line(a, b) | Self::Arrow(a, b) => a != b,
@@ -28,7 +34,7 @@ impl Mark {
     fn path(&self, origin: PxRect, scale: f32, mut cmd: impl FnMut(char, f32, f32)) {
         let xy = |(x, y): Point| ((x - origin.x) as f32, (y - origin.y) as f32);
         match self {
-            Self::Text(r, _, _) | Self::Box(r) | Self::Mask(r, _) => {
+            Self::Label(r, ..) | Self::Text(r, _, _) | Self::Box(r) | Self::Mask(r, _) => {
                 let (x, y) = xy((r.x, r.y));
                 let (right, bottom) = xy((r.right(), r.bottom()));
                 cmd('M', x, y);
@@ -100,6 +106,50 @@ impl Mark {
                 color,
                 width,
             },
+            Self::Label(m, s, size, n) => {
+                let mut bounds = AnnotationRect {
+                    x: (m.x - rect.x) as _,
+                    y: (m.y - rect.y) as _,
+                    width: m.w as _,
+                    height: m.h as _,
+                };
+                if let Some(number) = n {
+                    let font_size = *size as f64;
+                    let size = (*size as f64 * 1.6)
+                        .min(bounds.width)
+                        .min(bounds.height)
+                        .max(1.);
+                    let center = AnnotationPoint {
+                        x: bounds.x + size / 2.,
+                        y: bounds.y + size / 2.,
+                    };
+                    bounds.x += size;
+                    bounds.width = (bounds.width - size).max(0.);
+                    AnnotationMark::Callout {
+                        id,
+                        center,
+                        number: *number,
+                        text: s.clone(),
+                        label_rect: bounds,
+                        color,
+                        size,
+                        font_size,
+                        style: CalloutStyle::Filled,
+                    }
+                } else {
+                    AnnotationMark::Watermark {
+                        id,
+                        text: s.clone(),
+                        rect: bounds,
+                        color: AnnotationColor::White,
+                        font_size: *size as _,
+                        opacity: 0.55,
+                        rotation: -25.,
+                        mode: WatermarkMode::Tiled,
+                        spacing: (*size as f64 * 3.).max(16.),
+                    }
+                }
+            }
             Self::Text(m, s, size) => AnnotationMark::Text {
                 id,
                 text: s.clone(),

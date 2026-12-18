@@ -267,7 +267,7 @@ fn refresh_marks(ui: &Overlay, a: &mut Active) {
         // session and coalesce intermediate revisions while it runs.
         if a.marks
             .iter()
-            .any(|m| matches!(m, Mark::Mask(..) | Mark::Text(..)))
+            .any(|m| matches!(m, Mark::Mask(..) | Mark::Text(..) | Mark::Label(..)))
         {
             let Some(frame) = a.pixels.clone() else {
                 return;
@@ -375,7 +375,7 @@ fn pointer(ui: &Overlay, kind: i32, x: i32, y: i32) {
                         _ => Mark::Box(PxRect::from_corners(start, end)),
                     };
                     if kind == 2 {
-                        if tool == "text" {
+                        if matches!(tool.as_str(), "text" | "watermark" | "callout") {
                             let scale = ui.window().scale_factor();
                             let mut r = PxRect::from_corners(start, end);
                             if r.w < (30. * scale) as i32 || r.h < (24. * scale) as i32 {
@@ -495,7 +495,7 @@ fn action(ui: &Overlay, key: &str) {
                     .marks
                     .iter()
                     .filter_map(|m| {
-                        if let Mark::Text(_, s, _) = m {
+                        if let Mark::Text(_, s, _) | Mark::Label(_, s, ..) = m {
                             Some(s.encode_utf16().count())
                         } else {
                             None
@@ -506,8 +506,29 @@ fn action(ui: &Overlay, key: &str) {
                     ui.set_status("标注内容超过上限".into());
                     return;
                 }
-                a.marks
-                    .push(Mark::Text(r, s, 18. * ui.window().scale_factor()));
+                let size = 18. * ui.window().scale_factor();
+                let mark = match ui.get_tool().as_str() {
+                    "watermark" => Mark::Label(r, s, size, None),
+                    "callout" => Mark::Label(
+                        r,
+                        s,
+                        size,
+                        Some(
+                            (1 + a
+                                .marks
+                                .iter()
+                                .filter(|m| matches!(m, Mark::Label(_, _, _, Some(_))))
+                                .count())
+                            .min(999) as u16,
+                        ),
+                    ),
+                    _ => Mark::Text(r, s, size),
+                };
+                if !mark.valid() {
+                    ui.set_status("请检查标注范围，水印最多 512 个字符".into());
+                    return;
+                }
+                a.marks.push(mark);
                 a.redo.clear();
                 refresh_marks(ui, a);
             }
@@ -556,9 +577,8 @@ fn action(ui: &Overlay, key: &str) {
             return false;
         }
         match key {
-            "rect" | "line" | "arrow" | "ink" | "text" | "mosaic" | "blur" => {
-                ui.set_tool(key.into())
-            }
+            "rect" | "line" | "arrow" | "ink" | "text" | "callout" | "watermark" | "mosaic"
+            | "blur" => ui.set_tool(key.into()),
             "move" if a.marks.is_empty() => {
                 a.redo.clear();
                 ui.set_tool(key.into());

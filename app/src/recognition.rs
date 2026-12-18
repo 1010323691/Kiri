@@ -67,7 +67,7 @@ impl Report {
             ui.set_status(
                 if ui.get_history() {
                     "来自素材库"
-                } else if self.text.is_empty(){
+                } else if self.text.is_empty() {
                     "未识别到文字，未上传。可重新框选或手动选择远程识别"
                 } else {
                     "在本机处理，保存后可从素材库搜索"

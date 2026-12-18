@@ -50,7 +50,13 @@ impl Export {
             ..Default::default()
         };
         for (i, m) in marks.iter().enumerate() {
-            if let Mark::Text(r, s, size) = m {
+            if let Mark::Label(..) = m {
+                ensure!(m.valid(), "标注内容或范围无效");
+                layer::composite(
+                    &mut rendered,
+                    &m.project((i + 1) as f64, rect, stroke.width.into()),
+                )?;
+            } else if let Mark::Text(r, s, size) = m {
                 text::draw(
                     &mut rendered,
                     PxRect::new(r.x - rect.x, r.y - rect.y, r.w, r.h),

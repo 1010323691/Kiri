@@ -1,5 +1,5 @@
 use super::*;
-use anyhow::{Context, bail};
+use anyhow::Context;
 use tiny_skia::{LineCap, LineJoin, Pixmap, Rect};
 
 pub fn rgb(c: AnnotationColor) -> [u8; 3] {
@@ -130,7 +130,121 @@ pub fn raster(mark: &AnnotationMark, w: u32, h: u32) -> Result<(PxRect, RgbaImag
             };
             (path, *brush_diameter, AnnotationColor::White)
         }
-        _ => bail!("此标注类型暂不支持重绘，已保留原件"),
+        Watermark {
+            rect,
+            text,
+            font_size,
+            color,
+            opacity,
+            rotation,
+            mode,
+            spacing,
+            ..
+        } => {
+            ensure!(
+                w as u64 * h as u64 <= 33554432
+                    && rect.width.ceil() * rect.height.ceil() <= 16777216.,
+                "水印尺寸超限"
+            );
+            let tw = rect.width.ceil().max(1.) as u32;
+            let th = rect.height.ceil().max(1.) as u32;
+            let mut tile = RgbaImage::new(tw, th);
+            text::draw_color(
+                &mut tile,
+                PxRect::new(0, 0, tw as _, th as _),
+                text,
+                *font_size as _,
+                rgb(*color),
+            )?;
+            let mut layer = RgbaImage::new(w, h);
+            let (sin, cos) = rotation.to_radians().sin_cos();
+            let dx = rect.width * cos.abs() + rect.height * sin.abs() + spacing;
+            let dy = rect.width * sin.abs() + rect.height * cos.abs() + spacing;
+            for (x, y, pixel) in layer.enumerate_pixels_mut() {
+                let mut u = x as f64 + 0.5 - rect.x - rect.width / 2.;
+                let mut v = y as f64 + 0.5 - rect.y - rect.height / 2.;
+                if *mode == WatermarkMode::Tiled {
+                    u -= (u / dx).round() * dx;
+                    v -= (v / dy).round() * dy;
+                }
+                let a = u * cos + v * sin + rect.width / 2.;
+                let b = v * cos - u * sin + rect.height / 2.;
+                if a >= 0. && b >= 0. && a < rect.width && b < rect.height {
+                    *pixel = *tile.get_pixel(a as _, b as _);
+                    pixel[3] = (pixel[3] as f64 * opacity).round() as u8;
+                }
+            }
+            return Ok((canvas, layer));
+        }
+        Callout {
+            center,
+            size,
+            number,
+            text,
+            label_rect,
+            color,
+            font_size,
+            style,
+            ..
+        } => {
+            let rad = size * 0.5;
+            let x = (center.x - rad - 1.).min(label_rect.x).floor();
+            let y = (center.y - rad - 1.).min(label_rect.y).floor();
+            let right = (center.x + rad + 1.)
+                .max(label_rect.x + label_rect.width)
+                .ceil();
+            let bottom = (center.y + rad + 1.)
+                .max(label_rect.y + label_rect.height)
+                .ceil();
+            let r = PxRect::new(x as _, y as _, (right - x) as _, (bottom - y) as _)
+                .clamp_to(w as _, h as _);
+            ensure!(
+                !r.is_empty() && r.w as i64 * r.h as i64 <= 33554432,
+                "序号尺寸超限"
+            );
+            let mut layer = RgbaImage::new(r.w as _, r.h as _);
+            let [red, g, b] = rgb(*color);
+            let (cx, cy) = (center.x - r.x as f64, center.y - r.y as f64);
+            for (x, y, p) in layer.enumerate_pixels_mut() {
+                let d = (x as f64 + 0.5 - cx).hypot(y as f64 + 0.5 - cy);
+                if d <= rad && (*style == CalloutStyle::Filled || d >= rad - 2.) {
+                    *p = image::Rgba([red, g, b, 255]);
+                }
+            }
+            let n = number.to_string();
+            let fs = (size * 0.61).min(size / (n.len() as f64 * 0.72));
+            let nr = PxRect::new(
+                (cx - fs * 0.31 * n.len() as f64).round() as _,
+                (cy - fs * 0.62).round() as _,
+                size.ceil() as _,
+                size.ceil() as _,
+            )
+            .clamp_to(r.w, r.h);
+            if !nr.is_empty() {
+                text::draw_color(
+                    &mut layer,
+                    nr,
+                    &n,
+                    fs as _,
+                    if *style == CalloutStyle::Filled {
+                        [255; 3]
+                    } else {
+                        rgb(*color)
+                    },
+                )?;
+            }
+            let label = PxRect::new(
+                label_rect.x.round() as i32 - r.x,
+                label_rect.y.round() as i32 - r.y,
+                label_rect.width.ceil() as _,
+                label_rect.height.ceil() as _,
+            )
+            .clamp_to(r.w, r.h);
+            if !label.is_empty() {
+                text::draw_color(&mut layer, label, text, *font_size as _, rgb(*color))?;
+            }
+            return Ok((r, layer));
+        }
     };
     let path = path.context("标注路径为空")?;
     let b = path.bounds();
@@ -205,5 +319,23 @@ pub fn composite(frame: &mut RgbaImage, mark: &AnnotationMark) -> Result<()> {
         }
     }
     image::imageops::overlay(frame, &layer, r.x.into(), r.y.into());
+    Ok(())
+}
+
+#[test]
+fn watermark_and_number_remain_editable() -> Result<()> {
+    let frame = RgbaImage::new(600, 400);
+    let marks = [
+        Mark::Label(PxRect::new(32, 40, 160, 42), "Kiri".into(), 20., None),
+        Mark::Label(PxRect::new(44, 150, 180, 48), "位置".into(), 20., Some(1)),
+    ];
+    let out = Export::crop(&frame, PxRect::new(0, 0, 600, 400), &marks, 1.)?;
+    assert!(out.rendered.pixels().any(|p| p[3] > 0 && p[3] < 180));
+    assert!(out.rendered.get_pixel(49, 166)[3] > 200);
+    let mut replay = frame;
+    for mark in &out.document.marks {
+        composite(&mut replay, mark)?;
+    }
+    assert_eq!(replay, out.rendered);
     Ok(())
 }

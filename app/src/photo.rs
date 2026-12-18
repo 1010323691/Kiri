@@ -316,6 +316,22 @@ fn show(mut sheet: Sheet) -> Result<()> {
                     2 => Mark::Line(start, point),
                     3 => Mark::Ink(points),
                     4 | 5 => Mark::Mask(r, ui.get_tool() == 5),
+                    8 | 9 => Mark::Label(
+                        r,
+                        ui.get_content().to_string(),
+                        18. * m.sheet.scale,
+                        (ui.get_tool() == 8).then(|| {
+                            (1 + m
+                                .sheet
+                                .edits
+                                .iter()
+                                .filter(|op| {
+                                    matches!(op, Edit::Draw(Mark::Label(_, _, _, Some(_))))
+                                })
+                                .count())
+                            .min(999) as u16
+                        }),
+                    ),
                     6 => Mark::Text(r, ui.get_content().to_string(), 18. * m.sheet.scale),
                     _ => return None,
                 };
