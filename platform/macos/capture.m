@@ -61,29 +61,29 @@ static void topologyChanged(CGDirectDisplayID __unused screen, CGDisplayChangeSu
 }
 // The OS enforces capture permission on every request. Cache only the filter
 // and geometry. Rebuild on permission failure, mode change, or hot-plug.
-static SCContentFilter *prepareScreen(void) API_AVAILABLE(macos(14.0)) {
+static SCContentFilter *prepareScreen(CGDirectDisplayID screen) API_AVAILABLE(macos(14.0)) {
     static dispatch_once_t once;
     static bool listening;
     dispatch_once(&once, ^{
         listening = CGDisplayRegisterReconfigurationCallback(topologyChanged, NULL) == kCGErrorSuccess;
     });
     if (atomic_exchange(&dirty, false) || !listening) filter=nil;
-    if (filter) return filter;
+    if (filter && displayID==screen) return filter;
     if (!CGPreflightScreenCaptureAccess()) return nil;
-    CGDirectDisplayID screen = CGMainDisplayID();
+    if (!CGDisplayIsActive(screen)) return nil;
     CGDisplayModeRef mode = CGDisplayCopyDisplayMode(screen);
     if (!mode) return nil;
     size_t w = CGDisplayModeGetPixelWidth(mode), h = CGDisplayModeGetPixelHeight(mode);
     CGDisplayModeRelease(mode);
     return screenFilter(screen,w,h);
 }
-void *kiri_grab(void *rawDevice) {
+void *kiri_grab(void *rawDevice,CGDirectDisplayID screen) {
     @autoreleasepool {
         if (@available(macOS 14.0, *)) {
 #ifdef KIRI_PROBE
             CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
 #endif
-            SCContentFilter *current = prepareScreen();
+            SCContentFilter *current = prepareScreen(screen);
             size_t w=pixelWidth, h=pixelHeight;
             if (!current) return NULL;
             dispatch_semaphore_t done = dispatch_semaphore_create(0);
@@ -129,7 +129,32 @@ void kiri_pixels(void *texture, uint8_t *dest) {
 
 // Main-thread only. Do not steal focus after the user has switched away.
 static NSRunningApplication *origin;
+// AppKit coordinates include negative screen origins. Freeze the target when
+// the shortcut arrives, before the asynchronous capture or cursor motion.
+static CGDirectDisplayID targetID;
+static NSRect initialFrame;
+static CGFloat initialScale;
+static CGDirectDisplayID screenNumber(NSScreen *s) {
+    return [s.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+}
+static NSScreen *selectedScreen(void) {
+    for (NSScreen *s in NSScreen.screens) if (screenNumber(s)==targetID) return s;
+    return nil;
+}
+CGDirectDisplayID kiri_target(void) {
+    NSScreen *s=selectedScreen();
+    if (!s || !NSEqualRects(initialFrame,s.frame) || initialScale!=s.backingScaleFactor) return 0;
+    return targetID;
+}
 void kiri_remember_origin(void) {
+    NSPoint cursor=NSEvent.mouseLocation;
+    NSScreen *screen=NSScreen.screens.firstObject;
+    for (NSScreen *s in NSScreen.screens) {
+        if (NSPointInRect(cursor,s.frame)) { screen=s; break; }
+    }
+    targetID=screenNumber(screen);
+    initialFrame=screen.frame;
+    initialScale=screen.backingScaleFactor;
     origin = NSWorkspace.sharedWorkspace.frontmostApplication;
 }
 void kiri_restore_origin(void) {
@@ -159,7 +184,7 @@ void kiri_setup_overlay(void *rawView) {
     window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
         NSWindowCollectionBehaviorFullScreenAuxiliary |
         NSWindowCollectionBehaviorStationary;
-    NSScreen *screen = NSScreen.screens.firstObject;
+    NSScreen *screen = targetID ? selectedScreen() : NSScreen.screens.firstObject;
     if (screen && !NSEqualRects(window.frame, screen.frame))
         [window setFrame:screen.frame display:NO animate:NO];
 }
@@ -211,4 +236,47 @@ void kiri_tray(void (*callback)(int)) {
         [menu addItem:entry];
     }
     owner.item.menu = menu;
+}
+
+// The recording and scroll filters exclude this process. Keep the border
+// non-activating so the selected application still receives wheel events.
+static NSPanel *regionOutline;
+void kiri_outline_clear(void) {
+    [regionOutline orderOut:nil];
+    regionOutline=nil;
+}
+bool kiri_outline(void *view,uint32_t display,int w,int h,int x,int y,int width,int height,bool scroll) {
+    kiri_outline_clear();
+    if (!display || display!=kiri_target() || w<=0 || h<=0) return false;
+    NSScreen *s=selectedScreen();
+    NSRect f=s.frame, safe=s.visibleFrame;
+    CGFloat sx=f.size.width/w, sy=f.size.height/h;
+    NSRect region=NSMakeRect(f.origin.x+x*sx,NSMaxY(f)-(y+height)*sy,width*sx,height*sy);
+    regionOutline=[[NSPanel alloc] initWithContentRect:NSInsetRect(region,-2,-2)
+        styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
+        backing:NSBackingStoreBuffered defer:NO];
+    regionOutline.opaque=NO;
+    regionOutline.hasShadow=NO;
+    regionOutline.backgroundColor=NSColor.clearColor;
+    regionOutline.ignoresMouseEvents=YES;
+    regionOutline.hidesOnDeactivate=NO;
+    regionOutline.level=NSFloatingWindowLevel;
+    regionOutline.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorFullScreenAuxiliary;
+    regionOutline.contentView.wantsLayer=YES;
+    regionOutline.contentView.layer.borderColor=(scroll ? NSColor.systemBlueColor : NSColor.systemRedColor).CGColor;
+    regionOutline.contentView.layer.borderWidth=2;
+    [regionOutline orderFrontRegardless];
+    NSWindow *controls=((__bridge NSView *)view).window;
+    NSSize size=controls.frame.size;
+    CGFloat left=NSMaxX(region)-size.width;
+    CGFloat bottom=NSMinY(region)-size.height-10;
+    if (bottom<NSMinY(safe)) bottom=NSMaxY(region)+10;
+    if (bottom+size.height>NSMaxY(safe)) {
+        bottom=NSMaxY(region)-size.height;
+        if (NSMaxX(region)+size.width+10<=NSMaxX(safe)) left=NSMaxX(region)+10;
+        else if (NSMinX(region)-size.width-10>=NSMinX(safe)) left=NSMinX(region)-size.width-10;
+    }
+    [controls setFrameOrigin:NSMakePoint(MAX(NSMinX(safe),MIN(left,NSMaxX(safe)-size.width)),
+        MAX(NSMinY(safe),MIN(bottom,NSMaxY(safe)-size.height)))];
+    return true;
 }

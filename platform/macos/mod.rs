@@ -4,17 +4,17 @@ use slint::wgpu_30::wgpu::{self, hal, hal::api::Metal};
 use std::ffi::c_void;
 
 unsafe extern "C" {
-    fn kiri_grab(device: *const c_void) -> *mut c_void;
+    fn kiri_grab(device: *const c_void, display: u32) -> *mut c_void;
     fn kiri_size(texture: *const c_void, w: *mut u32, h: *mut u32);
     fn kiri_pixels(texture: *const c_void, dest: *mut u8);
 }
 
 // A single serial capture worker owns the CIContext. The retained texture is
 // already initialized before ownership passes into wgpu.
-pub fn capture(device: &wgpu::Device) -> Option<wgpu::Texture> {
+pub fn capture(device: &wgpu::Device, display: u32) -> Option<wgpu::Texture> {
     unsafe {
         let metal = device.as_hal::<Metal>()?;
-        let raw = kiri_grab(Retained::as_ptr(metal.raw_device()).cast());
+        let raw = kiri_grab(Retained::as_ptr(metal.raw_device()).cast(), display);
         drop(metal);
         import(device, raw)
     }
@@ -71,7 +71,11 @@ pub fn pixels(texture: &wgpu::Texture) -> image::RgbaImage {
 
 unsafe extern "C" {
     fn kiri_remember_origin();
+    fn kiri_target() -> u32;
     fn kiri_restore_origin();
+}
+pub fn target() -> u32 {
+    unsafe { kiri_target() }
 }
 pub fn remember_origin() {
     // Called from the Slint main thread before activating the overlay.

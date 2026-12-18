@@ -207,6 +207,8 @@ export component Library inherits Window {
 
 export component SessionPanel inherits Window {
     in property<bool> scrolling;
+    in property<bool> click-supported;
+    in-out property<bool> clicks;
     in property<bool> countdown;
     in property<bool> started;
     in property<bool> paused;
@@ -222,7 +224,7 @@ export component SessionPanel inherits Window {
     title:root.scrolling ? "Kiri  /  滚动截图" : "Kiri  /  区域录制";
     always-on-top:true;
     background:#f5f7fb;
-    width:424px; height:root.scrolling || !root.started ? 136px : 98px;
+    width:root.click-supported && !root.scrolling ? 520px : 424px; height:root.scrolling || !root.started ? 136px : 98px;
     VerticalLayout {padding:12px;spacing:8px;
         Text {text:root.status;color:#142f59;font-size:14px;font-weight:600;overflow:elide;}
         if root.scrolling:Image {height:34px;source:root.preview;image-fit:contain;}
@@ -230,6 +232,7 @@ export component SessionPanel inherits Window {
             CheckBox {text:"系统音频";enabled:!root.gif;checked<=>root.system;}
             CheckBox {text:"麦克风";enabled:!root.gif;checked<=>root.mic;}
             CheckBox {text:"指针";checked<=>root.cursor;}
+            if root.click-supported:CheckBox {text:"点击高亮";checked<=>root.clicks;}
             CheckBox {text:"GIF";checked<=>root.gif;}
         }
         HorizontalLayout {alignment:end;spacing:8px;

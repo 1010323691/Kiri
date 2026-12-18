@@ -105,6 +105,11 @@ fn receive(ui: &Overlay, reply: Reply) {
                     return;
                 }
             };
+            #[cfg(target_os = "macos")]
+            if macos::target() == 0 {
+                close(ui);
+                return;
+            }
             let image = frame.view();
             let size = image.size();
             let bounds = (size.width as i32, size.height as i32);
@@ -523,7 +528,7 @@ fn action(ui: &Overlay, key: &str) {
                 return None;
             }
             #[cfg(target_os = "macos")]
-            let target = a.bounds;
+            let target = (a.bounds.0, a.bounds.1, macos::target());
             #[cfg(not(target_os = "macos"))]
             let target = match &a.frame {
                 Frozen::Display(_, s) => s.clone(),
@@ -641,7 +646,11 @@ fn bind(ui: &Overlay) {
                 #[cfg(target_os = "macos")]
                 macos::remember_origin();
                 let id = d.sessions.start();
-                d.loading = d.jobs.capture.try_send(Job::Grab(id)).is_ok();
+                #[cfg(target_os = "macos")]
+                let display = macos::target();
+                #[cfg(not(target_os = "macos"))]
+                let display = 0;
+                d.loading = d.jobs.capture.try_send(Job::Grab(id, display)).is_ok();
                 #[cfg(target_os = "macos")]
                 if d.loading {
                     weak.unwrap()

@@ -15,9 +15,9 @@ pub enum Frozen {
     Display(Arc<RgbaImage>, Box<kiri_desktop::capture::CapturedDisplay>),
 }
 impl Frozen {
-    fn capture(_device: &wgpu::Device) -> anyhow::Result<Self> {
+    fn capture(_device: &wgpu::Device, _display: u32) -> anyhow::Result<Self> {
         #[cfg(target_os = "macos")]
-        if let Some(texture) = macos::capture(_device) {
+        if let Some(texture) = macos::capture(_device, _display) {
             return Ok(Self::Metal(texture));
         }
         #[cfg(target_os = "macos")]
@@ -25,8 +25,8 @@ impl Frozen {
             eprintln!("CPU capture fallback, excluded from GPU acceptance");
             let screen = xcap::Monitor::all()?
                 .into_iter()
-                .find(|s| s.is_primary().unwrap_or(false))
-                .ok_or_else(|| anyhow::anyhow!("No primary display"))?;
+                .find(|s| s.id().ok() == Some(_display))
+                .ok_or_else(|| anyhow::anyhow!("Capture display disconnected"))?;
             Ok(Self::Cpu(Arc::new(screen.capture_image()?)))
         }
         #[cfg(not(target_os = "macos"))]
@@ -66,7 +66,7 @@ impl Frozen {
     }
 }
 pub enum Job {
-    Grab(Ticket),
+    Grab(Ticket, u32),
     #[cfg(target_os = "macos")]
     Read(Ticket, wgpu::Texture),
     Retire(Frozen),
@@ -152,10 +152,10 @@ pub fn spawn(ui: slint::Weak<Overlay>, device: wgpu::Device, root: std::path::Pa
     let grab = std::thread::spawn(move || {
         while let Ok(job) = rx.recv() {
             let reply = match job {
-                Job::Grab(id) => {
+                Job::Grab(id, display) => {
                     #[cfg(feature = "probe")]
                     let t = std::time::Instant::now();
-                    let frozen = Frozen::capture(&device);
+                    let frozen = Frozen::capture(&device, display);
                     #[cfg(feature = "probe")]
                     eprintln!("grab_ms={:.2}", t.elapsed().as_secs_f64() * 1000.);
                     Reply::Frame(id, frozen)

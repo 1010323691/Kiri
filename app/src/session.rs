@@ -38,6 +38,8 @@ struct Options {
     system: bool,
     mic: bool,
     cursor: bool,
+    #[cfg(target_os = "macos")]
+    clicks: bool,
     gif: bool,
 }
 enum Command {
@@ -85,6 +87,7 @@ pub fn open(mut rect: PxRect, bounds: Target, scroll: bool) -> Result<()> {
         rect.h &= !1;
     }
     let panel = SessionPanel::new()?;
+    panel.set_click_supported(cfg!(target_os = "macos"));
     panel.set_scrolling(scroll);
     panel.set_started(scroll);
     panel.set_busy(scroll);
@@ -116,6 +119,8 @@ pub fn open(mut rect: PxRect, bounds: Target, scroll: bool) -> Result<()> {
                     system: u.get_system() && !u.get_gif(),
                     mic: u.get_mic() && !u.get_gif(),
                     cursor: u.get_cursor(),
+                    #[cfg(target_os = "macos")]
+                    clicks: u.get_clicks(),
                 })
             }
             "finish" if !scroll || u.get_valid() => Command::Finish,
@@ -141,8 +146,10 @@ pub fn open(mut rect: PxRect, bounds: Target, scroll: bool) -> Result<()> {
     let out = desktop(|d| d.jobs.output.clone());
     let dir = DIR.with_borrow(Clone::clone);
     panel.show()?;
-    #[cfg(not(target_os = "macos"))]
-    native::place(&panel, &bounds, rect)?;
+    if let Err(e) = native::place(&panel, &bounds, rect) {
+        let _ = panel.hide();
+        return Err(e);
+    }
     let weak = panel.as_weak();
     PANEL.replace(Some(panel));
     if !scroll {
@@ -186,6 +193,8 @@ pub fn open(mut rect: PxRect, bounds: Target, scroll: bool) -> Result<()> {
         })();
         let _ = weak.upgrade_in_event_loop(move |u| {
             let _ = u.hide();
+            #[cfg(target_os = "macos")]
+            native::clear_outline();
             PANEL.take();
             if !scroll {
                 settings::recording(false);

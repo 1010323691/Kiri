@@ -10,7 +10,7 @@ static BOOL waitFor(dispatch_semaphore_t event, int seconds) {
 static BOOL unchanged(CGDirectDisplayID display,int w,int h) {
     CGDisplayModeRef mode=CGDisplayCopyDisplayMode(display);
     if (!mode) return NO;
-    BOOL match=display==CGMainDisplayID() && (size_t)w==CGDisplayModeGetPixelWidth(mode) && (size_t)h==CGDisplayModeGetPixelHeight(mode);
+    BOOL match=CGDisplayIsActive(display) && (size_t)w==CGDisplayModeGetPixelWidth(mode) && (size_t)h==CGDisplayModeGetPixelHeight(mode);
     CGDisplayModeRelease(mode);
     return match;
 }
@@ -23,10 +23,12 @@ API_AVAILABLE(macos(14.0))
 @end
 @implementation KiriRegion
 @end
-void *kiri_region(int w,int h,int x,int y,int width,int height) {
+void *kiri_region(CGDirectDisplayID display,int w,int h,int x,int y,int width,int height) {
     @autoreleasepool {
         if (@available(macOS 14.0,*)) {
-            CGDirectDisplayID display=CGMainDisplayID();
+#ifdef KIRI_PROBE
+            if (!display) display=CGMainDisplayID();
+#endif
             if (!unchanged(display,w,h) || !CGPreflightScreenCaptureAccess()) {fprintf(stderr,"mode=%d capture=%d\n",unchanged(display,w,h),CGPreflightScreenCaptureAccess());return NULL;}
             dispatch_semaphore_t done=dispatch_semaphore_create(0);
             __block KiriRegion *region=nil;
@@ -105,7 +107,7 @@ API_AVAILABLE(macos(15.0))
 -(void)recordingOutput:(SCRecordingOutput *)output didFailWithError:(NSError *)error { [self fail]; }
 -(void)stream:(SCStream *)stream didStopWithError:(NSError *)error { [self fail]; }
 @end
-void *kiri_record_begin(void *handle,const char *filename,bool system,bool mic,bool cursor) {
+void *kiri_record_begin(void *handle,const char *filename,bool system,bool mic,bool cursor,bool clicks) {
     @autoreleasepool {
         if (@available(macOS 15.0,*)) {
             KiriRegion *r=(__bridge KiriRegion *)handle;
@@ -120,6 +122,8 @@ void *kiri_record_begin(void *handle,const char *filename,bool system,bool mic,b
                 if (!waitFor(permission,30) || !allowed) return NULL;
             }
             SCStreamConfiguration *cfg=r.config;
+            cfg.showMouseClicks=clicks;
+            if (clicks) cfg.pixelFormat=kCVPixelFormatType_32BGRA;
             cfg.showsCursor=cursor; cfg.capturesAudio=system; cfg.captureMicrophone=mic;
             cfg.excludesCurrentProcessAudio=YES;
             cfg.minimumFrameInterval=CMTimeMake(1,60);

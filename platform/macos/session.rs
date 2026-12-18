@@ -1,8 +1,16 @@
 use super::*;
 use std::ffi::{CString, c_char, c_void};
-pub(super) type Target = (i32, i32);
+pub(super) type Target = (i32, i32, u32);
 unsafe extern "C" {
-    fn kiri_region(w: i32, h: i32, x: i32, y: i32, width: i32, height: i32) -> *mut c_void;
+    fn kiri_region(
+        display: u32,
+        w: i32,
+        h: i32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) -> *mut c_void;
     fn kiri_region_drop(r: *mut c_void);
     fn kiri_scroll_frame(r: *mut c_void, buffer: *mut u8, len: usize) -> bool;
     fn kiri_record_begin(
@@ -11,6 +19,7 @@ unsafe extern "C" {
         system: bool,
         mic: bool,
         cursor: bool,
+        clicks: bool,
     ) -> *mut c_void;
     fn kiri_record_active(rec: *mut c_void) -> bool;
     fn kiri_record_end(rec: *mut c_void) -> bool;
@@ -43,7 +52,10 @@ impl Drop for Recorder {
 
 impl Region {
     pub(super) fn new(bounds: Target, rect: PxRect, _scroll: bool) -> Result<Self> {
-        let r = Self(unsafe { kiri_region(bounds.0, bounds.1, rect.x, rect.y, rect.w, rect.h) });
+        ensure!(bounds.2 != 0, "显示器已改变，请重新框选");
+        let r = Self(unsafe {
+            kiri_region(bounds.2, bounds.0, bounds.1, rect.x, rect.y, rect.w, rect.h)
+        });
         ensure!(!r.0.is_null(), "屏幕已更改或无屏幕录制权限，请重新框选");
         Ok(r)
     }
@@ -74,8 +86,16 @@ pub(super) fn record(
             let file = tmp.path().join(format!("part-{}.mp4", parts.len()));
             let name = CString::new(file.as_os_str().as_encoded_bytes())?;
             update(ui, "正在启动录制…".into(), false, true);
-            let ptr =
-                unsafe { kiri_record_begin(r.0, name.as_ptr(), opt.system, opt.mic, opt.cursor) };
+            let ptr = unsafe {
+                kiri_record_begin(
+                    r.0,
+                    name.as_ptr(),
+                    opt.system,
+                    opt.mic,
+                    opt.cursor,
+                    opt.clicks,
+                )
+            };
             ensure!(
                 !ptr.is_null(),
                 "录屏启动失败，请检查系统版本（macOS 15+）、屏幕与麦克风权限"
@@ -135,7 +155,7 @@ pub(super) fn record(
 // library, microphone, system audio or persistent media output.
 #[cfg(feature = "probe")]
 pub fn check_region() -> Result<()> {
-    let r = Region(unsafe { kiri_region(3840, 2160, 1792, 984, 256, 192) });
+    let r = Region(unsafe { kiri_region(0, 3840, 2160, 1792, 984, 256, 192) });
     ensure!(!r.0.is_null(), "4K region filter unavailable");
     let mut frame = image::RgbaImage::new(256, 192);
     ensure!(
@@ -153,7 +173,7 @@ pub fn check_region() -> Result<()> {
     for i in 0..2 {
         let file = dir.path().join(format!("test{i}.mp4"));
         let name = CString::new(file.as_os_str().as_encoded_bytes())?;
-        let ptr = unsafe { kiri_record_begin(r.0, name.as_ptr(), false, false, false) };
+        let ptr = unsafe { kiri_record_begin(r.0, name.as_ptr(), false, false, false, false) };
         ensure!(!ptr.is_null(), "record start failed");
         let rec = Recorder(ptr);
         std::thread::sleep(Duration::from_millis(850));
@@ -168,5 +188,49 @@ pub fn check_region() -> Result<()> {
         w == 256 && h == 192 && d.unwrap_or_default() > 1.,
         "unexpected media output"
     );
+    Ok(())
+}
+
+unsafe extern "C" {
+    fn kiri_outline(
+        view: *mut c_void,
+        display: u32,
+        w: i32,
+        h: i32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        scroll: bool,
+    ) -> bool;
+    fn kiri_outline_clear();
+}
+pub(super) fn clear_outline() {
+    unsafe { kiri_outline_clear() }
+}
+pub(super) fn place(panel: &SessionPanel, bounds: &Target, r: PxRect) -> Result<()> {
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let placed = panel.window().with_winit_window(|w| {
+        let Ok(handle) = w.window_handle() else {
+            return false;
+        };
+        let RawWindowHandle::AppKit(view) = handle.as_raw() else {
+            return false;
+        };
+        unsafe {
+            kiri_outline(
+                view.ns_view.as_ptr(),
+                bounds.2,
+                bounds.0,
+                bounds.1,
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                panel.get_scrolling(),
+            )
+        }
+    });
+    ensure!(placed == Some(true), "显示器已更改，请重新选择录制区域");
     Ok(())
 }
