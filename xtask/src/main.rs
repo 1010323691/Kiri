@@ -212,7 +212,7 @@ fn main() -> Result<()> {
             if blocked && release {
                 bail!("Cross-platform release blocked");
             }
-            ensure!(!blocked, "macOS Milestone 1 blocked. I/J remain closed.");
+            ensure!(!blocked, "macOS evidence incomplete or outside original thresholds. Development authorized separately.");
             ensure!(
                 Command::new("git")
                     .args(["status", "--porcelain"])

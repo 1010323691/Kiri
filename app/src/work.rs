@@ -1,6 +1,6 @@
 use super::*;
 use image::RgbaImage;
-use kiri_core::core::library::AssetLibrary;
+use kiri_core::core::library_location::LibraryContext;
 use std::sync::{
     Arc,
     mpsc::{SyncSender, sync_channel},
@@ -46,7 +46,9 @@ pub enum Job {
     Read(Ticket, wgpu::Texture),
     Retire(Frozen),
 }
+pub type Task = Box<dyn FnOnce(&mut LibraryContext) -> anyhow::Result<()> + Send>;
 pub enum Output {
+    Library(Task),
     Clipboard(Arc<RgbaImage>),
     Copy(bool, Arc<RgbaImage>, PxRect, Vec<render::Mark>, f32),
     Text(String),
@@ -151,8 +153,16 @@ pub fn spawn(ui: slint::Weak<Overlay>, device: wgpu::Device, root: std::path::Pa
     let write = std::thread::spawn(move || {
         // Keep clipboard ownership alive between captures on X11.
         let mut clipboard = None;
+        let mut context = None;
+        let config = settings::config(&root);
         for job in commands {
             let result = (|| -> anyhow::Result<()> {
+                if let Output::Library(task) = job {
+                    if context.is_none() {
+                        context = Some(LibraryContext::resident(root.clone(), config.clone())?);
+                    }
+                    return task(context.as_mut().unwrap());
+                }
                 if let Output::Copy(true, frame, rect, marks, scale) = job {
                     let data = render::Export::crop(&frame, rect, &marks, scale)?.rendered;
                     slint::invoke_from_event_loop(move || {
@@ -167,6 +177,7 @@ pub fn spawn(ui: slint::Weak<Overlay>, device: wgpu::Device, root: std::path::Pa
                 }
                 let target = clipboard.as_mut().unwrap();
                 match job {
+                    Output::Library(_) => unreachable!(),
                     Output::Clipboard(data) => target.set_image(arboard::ImageData {
                         width: data.width() as _,
                         height: data.height() as _,
@@ -179,7 +190,14 @@ pub fn spawn(ui: slint::Weak<Overlay>, device: wgpu::Device, root: std::path::Pa
                             height: rect.h as _,
                             bytes: std::borrow::Cow::Borrowed(export.rendered.as_raw()),
                         })?;
-                        export.save(&mut AssetLibrary::open(root.clone())?)?;
+                        if settings::AUTO_SAVE.load(Ordering::Acquire) {
+                            if context.is_none() {
+                                context =
+                                    Some(LibraryContext::resident(root.clone(), config.clone())?);
+                            }
+                            export.save(context.as_mut().unwrap().library_mut()?)?;
+                            let _ = slint::invoke_from_event_loop(library::refresh);
+                        }
                     }
                     Output::Text(value) => target.set_text(value)?,
                 }
@@ -187,6 +205,7 @@ pub fn spawn(ui: slint::Weak<Overlay>, device: wgpu::Device, root: std::path::Pa
             })();
             if let Err(e) = result {
                 eprintln!("Output failed: {e:#}");
+                let _ = slint::invoke_from_event_loop(move || library::error(format!("{e}")));
             }
         }
     });

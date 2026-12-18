@@ -1,4 +1,5 @@
 //! Run in isolation. A drawable callback measures presentation, not redraw requests.
+use kiri_desktop as _;
 use slint::ComponentHandle;
 slint::slint! {
     #[edition = "1.19"]

@@ -1,15 +1,16 @@
+use kiri_desktop as _;
 #[cfg(target_os = "macos")]
 #[path = "../../platform/macos/mod.rs"]
 mod macos;
 slint::include_modules!();
+mod library;
+mod movie;
 mod pin;
 #[path = "../../render/mod.rs"]
 mod render;
+mod settings;
 mod work;
-use global_hotkey::{
-    GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
-    hotkey::{Code, HotKey, Modifiers},
-};
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use kiri_core::{
     geom::PxRect,
     selection::{Button, Input, Outcome, Phase, SelectionMachine},
@@ -579,26 +580,27 @@ fn bind(ui: &Overlay) {
     }
 }
 fn main() -> anyhow::Result<()> {
-    // Development builds only accept an explicit separate library destination.
-    let root = std::path::PathBuf::from(
-        std::env::var_os("KIRI_DEV_LIBRARY")
-            .ok_or_else(|| anyhow::anyhow!("Set KIRI_DEV_LIBRARY to a new empty directory"))?,
-    );
-    std::fs::create_dir(&root)?;
-    let ui = initialize(root)?;
+    let root = match std::env::var_os("KIRI_DEV_LIBRARY") {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => kiri_core::core::library::AssetLibrary::default_root_url()
+            .ok_or_else(|| anyhow::anyhow!("No application data directory"))?,
+    };
+    let dir = settings::config(&root);
+    std::fs::create_dir_all(&dir)?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("native.lock"))?;
+    lock.try_lock()
+        .map_err(|_| anyhow::anyhow!("Kiri Slint is already running"))?;
+    let ui = initialize(root.clone())?;
+    settings::install(&root, &ui)?;
     #[cfg(target_os = "macos")]
     macos::tray(&ui);
-    let keys = GlobalHotKeyManager::new()?;
-    let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyK);
-    let weak = ui.as_weak();
-    GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-        if event.id() == hotkey.id() && event.state() == HotKeyState::Pressed {
-            let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_start());
-        }
-    }));
-    keys.register(hotkey)?;
+    #[cfg(not(target_os = "macos"))]
+    library::open(&ui);
     let result = slint::run_event_loop_until_quit();
-    let _ = keys.unregister(hotkey);
     close(&ui);
     if let Some(d) = DESKTOP.with_borrow_mut(Option::take) {
         d.jobs.shutdown();
@@ -655,4 +657,103 @@ pub fn initialize(root: std::path::PathBuf) -> anyhow::Result<Overlay> {
     });
     bind(&ui);
     Ok(ui)
+}
+
+#[cfg(feature = "probe")]
+pub fn check_library() -> anyhow::Result<()> {
+    use slint::Model;
+    use std::time::Duration;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("library");
+    let mut lib = kiri_core::core::library::AssetLibrary::open(root.clone())?;
+    for name in ["窗口截图", "截图示例", "裁剪测试"] {
+        let file = temp.path().join(format!("{name}.png"));
+        image::RgbaImage::from_fn(640, 360, |x, y| {
+            image::Rgba([(x / 3) as u8, (y / 2) as u8, 145, 255])
+        })
+        .save(&file)?;
+        library::import_one(&mut lib, &file)?;
+    }
+    if let Some(video) = std::env::args_os().nth(1) {
+        library::import_one(&mut lib, std::path::Path::new(&video))?;
+    }
+    drop(lib);
+    let root_ui = initialize(root)?;
+    library::open(&root_ui);
+    let lib = library::current().unwrap();
+    let weak = lib.as_weak();
+    let timer = slint::Timer::default();
+    let mut step = 0;
+    let mut waited = 0;
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(250),
+        move || {
+            let ui = weak.unwrap();
+            waited += 1;
+            if waited > 40 {
+                panic!("library timeout at {step}: {}", ui.get_info());
+            }
+            match step {
+                0 if ui.get_movie() && ui.get_editing() => {
+                    ui.invoke_action("play".into());
+                    step = 1;
+                }
+                0 if ui.get_picture().size().width > 0 => step = 3,
+                1 if ui.get_position() > 0.05 => {
+                    ui.invoke_action("play".into());
+                    ui.invoke_seek(0.6, true);
+                    ui.invoke_action("split".into());
+                    ui.invoke_action("draft".into());
+                    step = 2;
+                }
+                2 if ui.get_info().as_str() == "工程已保存" => {
+                    assert!(ui.get_clip_info().contains("/2"));
+                    step = 3;
+                }
+                3 => {
+                    ui.set_query("示例".into());
+                    ui.invoke_action("search".into());
+                    step = 4;
+                }
+                4 if ui.get_rows().row_count() == 1 && ui.get_picture().size().width > 0 => {
+                    assert!(ui.get_title_text().contains("示例"));
+                    ui.invoke_action("favorite".into());
+                    step = 5;
+                }
+                5 if ui.get_rows().row_data(0).is_some_and(|a| a.favorite) => {
+                    ui.invoke_action("trash".into());
+                    step = 6;
+                }
+                6 if ui.get_rows().row_count() == 0 => {
+                    ui.set_section(6);
+                    ui.invoke_action("reload".into());
+                    step = 7;
+                }
+                7 if ui.get_rows().row_count() == 1 => {
+                    ui.invoke_action("trash".into());
+                    step = 8;
+                }
+                8 if ui.get_rows().row_count() == 0 => {
+                    ui.set_section(0);
+                    ui.invoke_action("reload".into());
+                    step = 9;
+                }
+                9 if ui.get_picture().size().width > 0 => {
+                    ui.set_settings(true);
+                    step = 10;
+                }
+                10 => {
+                    ui.hide().unwrap();
+                    slint::quit_event_loop().unwrap();
+                }
+                _ => {}
+            }
+        },
+    );
+    slint::run_event_loop_until_quit()?;
+    if let Some(d) = DESKTOP.with_borrow_mut(Option::take) {
+        d.jobs.shutdown();
+    }
+    Ok(())
 }

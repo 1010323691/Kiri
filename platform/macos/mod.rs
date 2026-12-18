@@ -126,9 +126,15 @@ pub fn tray(ui: &super::Overlay) {
             if let Some(weak) = slot {
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     if tag == 0 {
+                        super::library::open(&ui);
+                    } else if tag == 1 {
                         ui.invoke_start();
                     } else {
-                        let _ = slint::quit_event_loop();
+                        if super::library::current().is_some_and(|u| u.get_busy()) {
+                            super::library::error("导出中，请先取消或等待完成".into());
+                        } else if super::movie::can_leave() {
+                            let _ = slint::quit_event_loop();
+                        }
                     }
                 });
             }

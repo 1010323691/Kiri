@@ -5,7 +5,12 @@ version = "0.1.0"
 publish = false
 
 [dependencies]
-tempfile = {version="3",optional=true}
+tempfile = "3"
+uuid = {version="1", features=["v4"]}
+dirs="6"
+rfd="0.16"
+base64="0.22"
+serde={version="1",features=["derive"]}
 futures-lite = "2"
 serde_json = "1"
 tiny-skia = "0.12"
@@ -22,7 +27,7 @@ slint-build = "=1.19.1"
 cc = "1"
 
 [features]
-probe = ["dep:tempfile"]
+probe = []
 
 [[example]]
 name = "canvas"
@@ -32,8 +37,7 @@ required-features = ["probe"]
 objc2 = "0.6"
 objc2-metal = { version="0.3", default-features=false, features=["MTLTexture"] }
 
-[dev-dependencies]
-tempfile = "3"
+
 
 [[example]]
 name = "roundtrip"
@@ -41,4 +45,8 @@ required-features = ["probe"]
 
 [[example]]
 name = "real_capture"
+required-features = ["probe"]
+
+[[example]]
+name = "library_check"
 required-features = ["probe"]
