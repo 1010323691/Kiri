@@ -63,7 +63,7 @@ pub fn open(overlay: &Overlay) {
     };
     ui.set_auto_save(settings::AUTO_SAVE.load(Ordering::Acquire));
     ui.set_shortcut(settings::current().into());
-    ui.set_can_video(cfg!(target_os = "macos"));
+    ui.set_can_video(true);
     let weak = ui.as_weak();
     let shot = overlay.as_weak();
     ui.on_action(move |key| {

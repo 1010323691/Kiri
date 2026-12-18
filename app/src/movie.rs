@@ -1,19 +1,15 @@
 use super::*;
-#[cfg(any(target_os = "macos", test))]
+use anyhow::Result;
 use anyhow::{Context, ensure};
-use anyhow::{Result, bail};
-#[cfg(any(target_os = "macos", test))]
 use kiri_core::core::annotation::AnnotationPixelSize;
 use kiri_core::core::{asset::CaptureAsset, video_project::*};
 use std::path::PathBuf;
 
-#[cfg(any(target_os = "macos", test))]
 #[derive(Clone)]
 struct Timeline {
     project: VideoProject,
     undo: Vec<VideoEdit>,
 }
-#[cfg(any(target_os = "macos", test))]
 impl Timeline {
     fn index(&self) -> usize {
         let t = self.project.playhead;
@@ -61,7 +57,7 @@ impl Timeline {
                         .unwrap_or(0.25),
                 );
             }
-            _ => bail!("当前片段无法执行此操作"),
+            _ => anyhow::bail!("当前片段无法执行此操作"),
         }
         next.validate()?;
         if self.undo.len() >= 64 {
@@ -72,28 +68,7 @@ impl Timeline {
         Ok(())
     }
 }
-#[cfg(target_os = "macos")]
-#[path = "../../platform/macos/movie.rs"]
 mod native;
-#[cfg(target_os = "macos")]
-pub use native::{action, can_leave, close, open, seek, visibility};
-#[cfg(not(target_os = "macos"))]
-mod native {
-    use super::*;
-    pub fn open(_: &Library, _: PathBuf, _: CaptureAsset, _: VideoProjectSnapshot) -> Result<()> {
-        bail!("本平台暂未接入原生媒体后端")
-    }
-    pub fn close() {}
-    pub fn visibility(_: bool) {}
-    pub fn can_leave() -> bool {
-        true
-    }
-    pub fn seek(_: &Library, _: f32, _: bool) {}
-    pub fn action(_: &Library, _: &str) -> Result<()> {
-        bail!("本平台暂未接入原生媒体后端")
-    }
-}
-#[cfg(not(target_os = "macos"))]
 pub use native::{action, can_leave, close, open, seek, visibility};
 
 #[cfg(test)]
