@@ -1,0 +1,182 @@
+use super::*;
+use image::RgbaImage;
+use kiri_core::core::library::AssetLibrary;
+use std::sync::{
+    Arc,
+    mpsc::{SyncSender, sync_channel},
+};
+
+pub enum Frozen {
+    #[cfg(target_os = "macos")]
+    Metal(wgpu::Texture),
+    Cpu(Arc<RgbaImage>),
+}
+impl Frozen {
+    fn capture(_device: &wgpu::Device) -> anyhow::Result<Self> {
+        #[cfg(target_os = "macos")]
+        if let Some(texture) = macos::capture(_device) {
+            return Ok(Self::Metal(texture));
+        }
+        eprintln!("CPU capture fallback, excluded from GPU acceptance");
+        let screen = xcap::Monitor::all()?
+            .into_iter()
+            .find(|s| s.is_primary().unwrap_or(false))
+            .ok_or_else(|| anyhow::anyhow!("No primary display"))?;
+        Ok(Self::Cpu(Arc::new(screen.capture_image()?)))
+    }
+    pub fn view(&self) -> slint::Image {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Metal(t) => {
+                slint::Image::try_from(t.clone()).expect("validated Metal RGBA8 texture")
+            }
+            Self::Cpu(data) => {
+                slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+                    data.as_raw(),
+                    data.width(),
+                    data.height(),
+                ))
+            }
+        }
+    }
+}
+pub enum Job {
+    Grab(Ticket),
+    #[cfg(target_os = "macos")]
+    Read(Ticket, wgpu::Texture),
+    Retire(Frozen),
+}
+pub enum Output {
+    Copy(Arc<RgbaImage>, PxRect, Vec<PxRect>, f32),
+    Text(String),
+}
+pub enum Reply {
+    Text(Ticket, anyhow::Result<String>),
+    Frame(Ticket, anyhow::Result<Frozen>),
+    #[cfg(target_os = "macos")]
+    Pixels(Ticket, Arc<RgbaImage>),
+}
+pub struct Scan {
+    pub ticket: Ticket,
+    pub cancelled: Arc<std::sync::atomic::AtomicBool>,
+    pub frame: Arc<RgbaImage>,
+    pub rect: PxRect,
+    pub qr: bool,
+}
+impl Scan {
+    fn execute(&self) -> anyhow::Result<String> {
+        let r = self.rect;
+        let crop = image::imageops::crop_imm(&*self.frame, r.x as _, r.y as _, r.w as _, r.h as _)
+            .to_image();
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        crop.write_to(&mut bytes, image::ImageFormat::Png)?;
+        if self.qr {
+            let (_, _, codes) =
+                kiri_core::qr::decode(bytes.get_ref()).map_err(anyhow::Error::msg)?;
+            return Ok(codes
+                .into_iter()
+                .filter_map(|c| c.text)
+                .collect::<Vec<_>>()
+                .join("\n"));
+        }
+        #[cfg(target_os = "macos")]
+        let models = std::env::current_exe()?
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("Resources/models");
+        #[cfg(not(target_os = "macos"))]
+        let models = std::env::current_exe()?.with_file_name("models");
+        kiri_core::recognize_local(&models, bytes.get_ref(), &self.cancelled)
+    }
+}
+pub struct Workers {
+    pub capture: SyncSender<Job>,
+    pub output: SyncSender<Output>,
+    pub scan: SyncSender<Scan>,
+}
+pub fn spawn(ui: slint::Weak<Overlay>, device: wgpu::Device, root: std::path::PathBuf) -> Workers {
+    let (capture, rx) = sync_channel(6);
+    let (scan, requests) = sync_channel::<Scan>(1);
+    let target = ui.clone();
+    std::thread::spawn(move || {
+        for request in requests {
+            if request.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                continue;
+            }
+            let reply = Reply::Text(request.ticket, request.execute());
+            if target
+                .upgrade_in_event_loop(move |ui| receive(&ui, reply))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        while let Ok(job) = rx.recv() {
+            let reply = match job {
+                Job::Grab(id) => {
+                    #[cfg(feature = "probe")]
+                    let t = std::time::Instant::now();
+                    let frozen = Frozen::capture(&device);
+                    #[cfg(feature = "probe")]
+                    eprintln!("grab_ms={:.2}", t.elapsed().as_secs_f64() * 1000.);
+                    Reply::Frame(id, frozen)
+                }
+                #[cfg(target_os = "macos")]
+                Job::Read(id, t) => Reply::Pixels(id, Arc::new(macos::pixels(&t))),
+                Job::Retire(frame) => {
+                    #[cfg(target_os = "macos")]
+                    if let Frozen::Metal(texture) = &frame {
+                        texture.destroy();
+                    }
+                    drop(frame);
+                    let _ = device.poll(wgpu::PollType::Poll);
+                    continue;
+                }
+            };
+            if ui
+                .upgrade_in_event_loop(move |ui| receive(&ui, reply))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let (output, commands) = sync_channel(2);
+    std::thread::spawn(move || {
+        // Keep clipboard ownership alive between captures on X11.
+        let mut clipboard = None;
+        for job in commands {
+            let result = (|| -> anyhow::Result<()> {
+                if clipboard.is_none() {
+                    clipboard = Some(arboard::Clipboard::new()?);
+                }
+                let target = clipboard.as_mut().unwrap();
+                match job {
+                    Output::Copy(frame, rect, marks, scale) => {
+                        let export = render::Export::crop(&frame, rect, &marks, scale)?;
+                        target.set_image(arboard::ImageData {
+                            width: rect.w as _,
+                            height: rect.h as _,
+                            bytes: std::borrow::Cow::Borrowed(export.rendered.as_raw()),
+                        })?;
+                        export.save(&mut AssetLibrary::open(root.clone())?)?;
+                    }
+                    Output::Text(value) => target.set_text(value)?,
+                }
+                Ok(())
+            })();
+            if let Err(e) = result {
+                eprintln!("Output failed: {e:#}");
+            }
+        }
+    });
+    Workers {
+        capture,
+        output,
+        scan,
+    }
+}

@@ -1,0 +1,7 @@
+[workspace]
+resolver = "3"
+members = ["core","xtask","app"]
+exclude = ["native-capture", "src-tauri"]
+
+[profile.dev]
+debug = 0

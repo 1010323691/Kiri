@@ -1,0 +1,44 @@
+[package]
+name = "kiri-desktop"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+tempfile = {version="3",optional=true}
+futures-lite = "2"
+serde_json = "1"
+tiny-skia = "0.12"
+kiri-core = { path = "../core" }
+anyhow = "1"
+global-hotkey = "0.11"
+arboard = "3.7"
+xcap = "0.9.11"
+image = { version = "0.25", default-features = false, features = ["png"] }
+slint = {version="=1.19.1",default-features=false,features=["std","compat-1-2","backend-winit","unstable-winit-030","renderer-femtovg-wgpu","renderer-software","unstable-wgpu-30"]}
+
+[build-dependencies]
+slint-build = "=1.19.1"
+cc = "1"
+
+[features]
+probe = ["dep:tempfile"]
+
+[[example]]
+name = "canvas"
+required-features = ["probe"]
+
+[target.'cfg(target_os="macos")'.dependencies]
+objc2 = "0.6"
+objc2-metal = { version="0.3", default-features=false, features=["MTLTexture"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[[example]]
+name = "roundtrip"
+required-features = ["probe"]
+
+[[example]]
+name = "real_capture"
+required-features = ["probe"]

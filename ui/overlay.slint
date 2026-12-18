@@ -1,0 +1,134 @@
+export struct Segment { x:float, y:float, w:float, h:float, }
+component Stroke inherits Rectangle {
+    in property <Segment> shape;
+    x:shape.x * 1px; y:shape.y * 1px;
+    width:shape.w * 1px; height:shape.h * 1px;
+    border-color:#ed364b; border-width:2px;
+}
+
+export component Overlay inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    background: #101214;
+    in property <image> frame;
+    in property <int> px;
+    in property <int> py;
+    in property <bool> magnify;
+    in property <float> l;
+    in property <float> t;
+    in property <float> w;
+    in property <float> h;
+    in property <string> status;
+    in property <bool> selected;
+    in property <string> tool;
+    in property <[Segment]> marks;
+    in property <Segment> draft;
+    in property <bool> drawing;
+    callback start();
+    private property <length> a: l * self.width;
+    private property <length> b: t * self.height;
+    private property <length> c: w * self.width;
+    private property <length> d: h * self.height;
+    callback nudge(int,int);
+    callback input(int,float,float);
+    callback action(string);
+    // The source is in physical pixels. The overlay and pointer use logical points.
+    desktop := Image {
+        x: 0px; y: 0px;
+        width: root.width; height: root.height;
+        source: root.frame; image-fit: fill;
+    }
+    out property <float> frame-w: desktop.width / 1px;
+    out property <float> frame-h: desktop.height / 1px;
+    // Slint centres a sized child on any axis without an explicit origin.
+    // Anchor every strip so they tile the complement of the selection once.
+    Rectangle {
+        x: 0px; y: 0px; width: root.width; height: root.b;
+        background: #0007;
+    }
+    Rectangle {
+        x: 0px; y: root.b + root.d;
+        width: root.width; height: max(0px, root.height - self.y);
+        background: #0007;
+    }
+    Rectangle {
+        x: 0px; y: root.b; width: root.a; height: root.d;
+        background: #0007;
+    }
+    Rectangle {
+        x: root.a + root.c; y: root.b;
+        width: max(0px, root.width - self.x); height: root.d;
+        background: #0007;
+    }
+    if root.w > 0: Rectangle {
+        x:root.a; y:root.b; width:root.c; height:root.d;
+        border-width:1px; border-color:#53c8ff;
+        for p in [{u:0,v:0},{u:1,v:0},{u:2,v:0},{u:0,v:1},{u:2,v:1},{u:0,v:2},{u:1,v:2},{u:2,v:2}]: Rectangle {
+            x:parent.width * p.u / 2 - 3px; y:parent.height * p.v / 2 - 3px;
+            width:6px; height:6px; border-radius:3px; background:white;
+        }
+    }
+    if root.magnify && area.has-hover && !area.pressed: Rectangle {
+        x: area.mouse-x + 152px > root.width ? area.mouse-x - 146px : area.mouse-x + 18px;
+        y: area.mouse-y + 152px > root.height ? area.mouse-y - 146px : area.mouse-y + 18px;
+        width:126px; height:126px; background:#141920; border-radius:6px;
+        Image {
+            x:3px; y:3px; width:120px; height:120px; source:root.frame;
+            source-clip-x: max(0,min(root.px - 7,root.frame.width - 15));
+            source-clip-y: max(0,min(root.py - 7,root.frame.height - 15));
+            source-clip-width:15; source-clip-height:15; image-fit:fill; image-rendering:pixelated;
+        }
+        Rectangle {
+            x: 3px + 8px * (root.px - max(0,min(root.px - 7,root.frame.width - 15)));
+            y: 3px + 8px * (root.py - max(0,min(root.py - 7,root.frame.height - 15)));
+            width:8px; height:8px; border-width:1px; border-color:#00aaff;
+        }
+    }
+    Rectangle {
+        x:root.a; y:root.b; width:root.c; height:root.d; clip:true;
+        for mark in root.marks: Stroke {shape:mark;}
+        if root.drawing: Stroke {shape:root.draft;}
+    }
+    focus := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.LeftArrow) { root.nudge(-1,0); return accept; }
+            if (e.text == Key.RightArrow) { root.nudge(1,0); return accept; }
+            if (e.text == Key.UpArrow) { root.nudge(0,-1); return accept; }
+            if (e.text == Key.DownArrow) { root.nudge(0,1); return accept; }
+            if (e.text == Key.Escape) { root.action("cancel"); return accept; }
+            if (e.text == Key.Return) { root.action("done"); return accept; }
+            if (e.modifiers.control && e.text == "z") { root.action("undo"); return accept; }
+            if (e.modifiers.control && e.text == "c") { root.action("color"); return accept; }
+            return reject;
+        }
+    }
+    forward-focus: focus;
+    area := TouchArea {
+        mouse-cursor: crosshair;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down || e.kind == PointerEventKind.up) {
+                root.input(e.button == PointerEventButton.right ? (e.kind == PointerEventKind.down ? 3 : 4) : (e.kind == PointerEventKind.down ? 1 : 2), self.mouse-x / root.width,self.mouse-y / root.height);
+            }
+        }
+        moved => { root.input(0,self.mouse-x / root.width,self.mouse-y / root.height); }
+    }
+    Rectangle {
+        x: 16px; y:16px; width:220px; height:30px; background:#161b24ed; border-radius:7px;
+        Text {text:root.status; color:white; font-size:13px; horizontal-alignment:center; vertical-alignment:center;}
+    }
+
+    // Keep the toolbar instantiated through selection changes.
+    bar := Rectangle {
+        visible:root.selected;
+        width:418px; height:40px;
+        x:clamp(root.a + root.c - self.width, 6px, max(6px,root.width - self.width - 6px));
+        y:root.b + root.d + 52px <= root.height ? root.b + root.d + 8px : max(6px, root.b - 48px);
+        background:#151c28; border-radius:10px;
+        for item[i] in [{key:"move",label:"调整"},{key:"rect",label:"矩形"},{key:"undo",label:"撤销"},{key:"ocr",label:"OCR"},{key:"qr",label:"扫码"},{key:"cancel",label:"取消"},{key:"done",label:"复制"}]: Rectangle {
+            x:4px+i*59px; y:4px; width:56px; height:32px; border-radius:6px;
+            background:item.key=="done" ? #146ad6 : root.tool==item.key ? #38516d : hit.has-hover ? #303c4e : transparent;
+            Text {text:item.label;color:white;font-size:13px;horizontal-alignment:center;vertical-alignment:center;}
+            hit := TouchArea {clicked=>{root.action(item.key);}}
+        }
+    }
+}

@@ -10,14 +10,22 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 use tempfile::{Builder, NamedTempFile};
 
-pub(super) fn recognize(directory: &Path, png: &[u8]) -> Result<String> {
+pub fn recognize(directory: &Path, png: &[u8]) -> Result<String> {
+    recognize_cancellable(directory, png, &std::sync::atomic::AtomicBool::new(false))
+}
+
+pub(super) fn recognize_cancellable(
+    directory: &Path,
+    png: &[u8],
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<String> {
     // Windows keeps the engine beside the models. Unix installs that same
     // pinned binary as kiri-ocr-engine; kiri-ocr is only the public command.
     #[cfg(windows)]
     let executable = directory.join("nbocr.exe");
     #[cfg(unix)]
     let executable = std::env::current_exe()?.with_file_name("kiri-ocr-engine");
-    run(&executable, directory, png)
+    run_cancellable(&executable, directory, png, cancel)
 }
 
 #[cfg(windows)]
@@ -88,7 +96,19 @@ fn private_model_directory(directory: &Path) -> Result<tempfile::TempDir> {
     Ok(private)
 }
 
+#[cfg(test)]
 fn run(executable: &Path, directory: &Path, png: &[u8]) -> Result<String> {
+    run_cancellable(executable, directory, png, &std::sync::atomic::AtomicBool::new(false))
+}
+
+fn run_cancellable(
+    executable: &Path,
+    directory: &Path,
+    png: &[u8],
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<String> {
+    use std::sync::atomic::Ordering;
+    ensure!(!cancel.load(Ordering::Acquire), "OCR cancelled");
     ensure!(executable.is_file(), "Local model is unavailable");
     #[cfg(windows)]
     let _model_files = open_model_files(directory)?;
@@ -139,9 +159,15 @@ fn run(executable: &Path, directory: &Path, png: &[u8]) -> Result<String> {
     }
     // JSON includes bounding boxes as well as the recognized text.
     const MAX_OUTPUT_BYTES: u64 = 8 * 1024 * 1024;
+    ensure!(!cancel.load(Ordering::Acquire), "OCR cancelled");
     let mut child = command.spawn()?;
     let start = Instant::now();
     loop {
+        if cancel.load(Ordering::Acquire) {
+            let _ = child.kill();
+            child.wait()?;
+            return Err(anyhow!("OCR cancelled"));
+        }
         let status = match child.try_wait() {
             Ok(Some(status)) => status,
             Ok(None) if start.elapsed() < Duration::from_secs(60) => {
@@ -234,6 +260,13 @@ mod tests {
         std::env::var_os("KIRI_TEST_PADDLE_OCR_MODELS")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| executable.parent().unwrap().to_owned())
+    }
+
+    #[test]
+    fn cancellation_before_launch_does_not_require_an_engine() {
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let result = run_cancellable(Path::new("absent"), Path::new("absent"), &[], &cancel);
+        assert_eq!(result.unwrap_err().to_string(), "OCR cancelled");
     }
 
     #[test]

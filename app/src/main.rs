@@ -1,0 +1,597 @@
+#[cfg(target_os = "macos")]
+#[path = "../../platform/macos/mod.rs"]
+mod macos;
+slint::include_modules!();
+#[path = "../../render/mod.rs"]
+mod render;
+mod work;
+use global_hotkey::{
+    GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
+    hotkey::{Code, HotKey, Modifiers},
+};
+use kiri_core::{
+    geom::PxRect,
+    selection::{Button, Input, Outcome, Phase, SelectionMachine},
+    session::{Motion, Sessions, Ticket},
+};
+use slint::{ComponentHandle, wgpu_30::wgpu, winit_030::WinitWindowAccessor};
+use std::{
+    cell::RefCell,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use work::{Frozen, Job, Output, Reply};
+
+struct Active {
+    ticket: Ticket,
+    scan: Option<Arc<AtomicBool>>,
+    frame: Frozen,
+    pixels: Option<Arc<image::RgbaImage>>,
+    bounds: (i32, i32),
+    selection: SelectionMachine,
+    motion: Motion,
+    marks: Vec<PxRect>,
+    anchor: Option<(i32, i32)>,
+    color: String,
+    deferred: Option<String>,
+    #[cfg(target_os = "macos")]
+    read: Option<Ticket>,
+    #[cfg(target_os = "macos")]
+    revealed: bool,
+}
+struct Desktop {
+    sessions: Sessions,
+    active: Option<Active>,
+    jobs: work::Workers,
+    loading: bool,
+}
+thread_local! {static DESKTOP:RefCell<Option<Desktop>>=const{RefCell::new(None)};}
+fn desktop<R>(f: impl FnOnce(&mut Desktop) -> R) -> R {
+    DESKTOP.with_borrow_mut(|slot| f(slot.as_mut().unwrap()))
+}
+
+fn receive(ui: &Overlay, reply: Reply) {
+    match reply {
+        Reply::Text(id, result) => {
+            let copied = desktop(|d| {
+                if !d.sessions.accepts(id) {
+                    return false;
+                }
+                let Some(a) = d.active.as_mut() else {
+                    return false;
+                };
+                a.scan = None;
+                match result {
+                    Ok(text) if !text.trim().is_empty() => {
+                        if d.jobs.output.try_send(Output::Text(text)).is_ok() {
+                            return true;
+                        }
+                        ui.set_status("剪贴板忙，请重试".into());
+                    }
+                    Ok(_) => ui.set_status("未识别到内容".into()),
+                    Err(e) => {
+                        eprintln!("Local scan failed: {e}");
+                        ui.set_status("本地识别失败".into());
+                    }
+                }
+                false
+            });
+            if copied {
+                close(ui);
+            }
+        }
+        Reply::Frame(id, result) => {
+            if !desktop(|d| d.sessions.accepts(id)) {
+                return;
+            }
+            desktop(|d| d.loading = false);
+            let frame = match result {
+                Ok(frame) => frame,
+                Err(e) => {
+                    eprintln!("Capture failed: {e:#}");
+                    close(ui);
+                    return;
+                }
+            };
+            let image = frame.view();
+            let size = image.size();
+            let bounds = (size.width as i32, size.height as i32);
+            let (pixels, _read): (_, Option<Ticket>) = match &frame {
+                Frozen::Cpu(p) => (Some(p.clone()), None),
+                #[cfg(target_os = "macos")]
+                Frozen::Metal(_) => (None, Some(id)),
+            };
+            desktop(|d| {
+                d.active = Some(Active {
+                    ticket: id,
+                    scan: None,
+                    frame,
+                    pixels,
+                    bounds,
+                    selection: SelectionMachine::new(vec![bounds], vec![12]),
+                    motion: Motion::default(),
+                    marks: vec![],
+                    anchor: None,
+                    color: String::new(),
+                    deferred: None,
+                    #[cfg(target_os = "macos")]
+                    read: _read,
+                    #[cfg(target_os = "macos")]
+                    revealed: false,
+                })
+            });
+            ui.set_frame(image);
+            ui.set_tool("move".into());
+            ui.set_status("拖动框选   ·   Esc 取消".into());
+            ui.window()
+                .set_size(slint::PhysicalSize::new(size.width, size.height));
+            #[cfg(target_os = "macos")]
+            ui.window().with_winit_window(macos::setup_overlay);
+            if let Err(err) = ui.show() {
+                eprintln!("{err}");
+                close(ui);
+                return;
+            }
+            ui.window().with_winit_window(|w| {
+                #[cfg(target_os = "macos")]
+                {
+                    macos::setup_overlay(w);
+                }
+                #[cfg(not(target_os = "macos"))]
+                w.set_fullscreen(Some(
+                    slint::winit_030::winit::window::Fullscreen::Borderless(w.primary_monitor()),
+                ));
+                w.focus_window();
+                w.request_redraw();
+            });
+            // The first drawable can be discarded while AppKit unveils the layer.
+            // Request a fresh native drawable after visibility has settled, even
+            // for a stationary pointer. Never revive a cancelled generation.
+            #[cfg(target_os = "macos")]
+            for ms in [1, 8, 16, 32] {
+                let weak = ui.as_weak();
+                slint::Timer::single_shot(std::time::Duration::from_millis(ms), move || {
+                    if desktop(|d| d.sessions.accepts(id))
+                        && let Some(ui) = weak.upgrade()
+                    {
+                        ui.window().with_winit_window(|w| w.request_redraw());
+                    }
+                });
+            }
+            ui.window().request_redraw();
+        }
+        #[cfg(target_os = "macos")]
+        Reply::Pixels(id, data) => {
+            let pending = desktop(|d| {
+                if !d.sessions.accepts(id) {
+                    return None;
+                }
+                let a = d.active.as_mut()?;
+                a.pixels = Some(data);
+                a.deferred.take()
+            });
+            if let Some(key) = pending {
+                action(ui, &key);
+            }
+        }
+    }
+}
+
+pub fn close(ui: &Overlay) {
+    ui.window().with_winit_window(|w| {
+        w.set_visible(false);
+    });
+    let _ = ui.hide();
+    #[cfg(target_os = "macos")]
+    macos::restore_origin();
+    desktop(|d| {
+        d.sessions.cancel();
+        d.loading = false;
+        if let Some(a) = d.active.take() {
+            if let Some(cancel) = a.scan {
+                cancel.store(true, Ordering::Release);
+            }
+            let _ = d.jobs.capture.try_send(Job::Retire(a.frame));
+        }
+    });
+    ui.set_frame(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(
+        1, 1,
+    )));
+    ui.set_marks(Default::default());
+    ui.set_selected(false);
+    ui.set_drawing(false);
+    ui.set_magnify(false);
+    ui.set_l(0.);
+    ui.set_t(0.);
+    ui.set_w(0.);
+    ui.set_h(0.);
+    ui.set_px(0);
+    ui.set_py(0);
+}
+
+fn segment(r: PxRect, origin: PxRect, scale: f32) -> Segment {
+    Segment {
+        x: (r.x - origin.x) as f32 / scale,
+        y: (r.y - origin.y) as f32 / scale,
+        w: r.w as f32 / scale,
+        h: r.h as f32 / scale,
+    }
+}
+fn paint(ui: &Overlay, a: &Active) {
+    let r = a.selection.rect().unwrap_or_default();
+    let (w, h) = a.bounds;
+    ui.set_l(r.x as f32 / w as f32);
+    ui.set_t(r.y as f32 / h as f32);
+    ui.set_w(r.w as f32 / w as f32);
+    ui.set_h(r.h as f32 / h as f32);
+    ui.set_selected(a.selection.phase() == Phase::Selected && a.anchor.is_none());
+    ui.set_magnify(a.selection.phase() == Phase::Idle);
+    ui.set_status(format!("{} × {}    {}", r.w, r.h, a.color).into());
+}
+fn refresh_marks(ui: &Overlay, a: &Active) {
+    if let Some(rect) = a.selection.rect() {
+        ui.set_marks(
+            a.marks
+                .iter()
+                .map(|r| segment(*r, rect, ui.window().scale_factor()))
+                .collect::<Vec<_>>()
+                .as_slice()
+                .into(),
+        );
+    }
+}
+fn pointer(ui: &Overlay, kind: i32, x: i32, y: i32) {
+    let cancel = desktop(|d| {
+        let Some(a) = d.active.as_mut() else {
+            return false;
+        };
+        if a.scan.is_some() {
+            return kind == 3;
+        }
+        ui.set_px(x);
+        ui.set_py(y);
+        if let Some(p) = &a.pixels {
+            let [r, g, b, _] = p.get_pixel(x as _, y as _).0;
+            a.color = format!("#{r:02X}{g:02X}{b:02X}");
+        }
+        if ui.get_tool() == "rect"
+            && let Some(rect) = a.selection.rect()
+        {
+            match kind {
+                1 if rect.contains(x, y) => a.anchor = Some((x, y)),
+                0 | 2 if a.anchor.is_some() => {
+                    let m = PxRect::from_corners(
+                        a.anchor.unwrap(),
+                        (
+                            x.clamp(rect.x, rect.right()),
+                            y.clamp(rect.y, rect.bottom()),
+                        ),
+                    );
+                    ui.set_draft(segment(m, rect, ui.window().scale_factor()));
+                    if kind == 2 {
+                        if !m.is_empty() && a.marks.len() < 2048 {
+                            a.marks.push(m);
+                            refresh_marks(ui, a);
+                        }
+                        a.anchor = None;
+                    }
+                }
+                3 => return true,
+                _ => {}
+            }
+            ui.set_drawing(a.anchor.is_some());
+        } else {
+            let event = match kind {
+                1 | 3 => Input::Press {
+                    monitor: 0,
+                    x,
+                    y,
+                    button: if kind == 1 {
+                        Button::Left
+                    } else {
+                        Button::Right
+                    },
+                },
+                2 => Input::Release {
+                    monitor: 0,
+                    x,
+                    y,
+                    button: Button::Left,
+                },
+                _ => Input::Move { monitor: 0, x, y },
+            };
+            if a.selection.handle(event) == Outcome::Cancelled {
+                return true;
+            }
+        }
+        paint(ui, a);
+        false
+    });
+    if cancel {
+        close(ui);
+    }
+}
+#[cfg(target_os = "macos")]
+fn begin_read(ui: &Overlay) {
+    desktop(|d| {
+        let Some(a) = d.active.as_mut() else {
+            return;
+        };
+        #[cfg(target_os = "macos")]
+        if let Some(id) = a.read.take()
+            && let Frozen::Metal(t) = &a.frame
+            && d.jobs.capture.try_send(Job::Read(id, t.clone())).is_err()
+        {
+            a.read = Some(id);
+            ui.window().request_redraw();
+        }
+    });
+}
+fn flush(ui: &Overlay) {
+    let latest = desktop(|d| d.active.as_mut()?.motion.take());
+    if let Some(((x, y), _)) = latest {
+        pointer(ui, 0, x, y);
+    }
+}
+fn action(ui: &Overlay, key: &str) {
+    if key == "cancel" {
+        close(ui);
+        return;
+    }
+    let done = desktop(|d| {
+        let Some(a) = d.active.as_mut() else {
+            return false;
+        };
+        if a.scan.is_some() {
+            return false;
+        }
+        match key {
+            "rect" => ui.set_tool(key.into()),
+            "move" if a.marks.is_empty() => ui.set_tool(key.into()),
+            "undo" => {
+                a.marks.pop();
+                refresh_marks(ui, a);
+            }
+            "done" | "color" | "ocr" | "qr" => {
+                let Some(data) = &a.pixels else {
+                    a.deferred = Some(key.to_owned());
+                    return false;
+                };
+                let job = if key == "color" {
+                    let [r, g, b, _] = data.get_pixel(ui.get_px() as _, ui.get_py() as _).0;
+                    Output::Text(format!("#{r:02X}{g:02X}{b:02X}"))
+                } else {
+                    let Some(rect) = a.selection.rect().filter(|r| !r.is_empty()) else {
+                        return false;
+                    };
+                    if matches!(key, "qr" | "ocr") {
+                        let cancelled = Arc::new(AtomicBool::new(false));
+                        let request = work::Scan {
+                            ticket: a.ticket,
+                            cancelled: cancelled.clone(),
+                            rect,
+                            frame: data.clone(),
+                            qr: key == "qr",
+                        };
+                        if d.jobs.scan.try_send(request).is_ok() {
+                            a.scan = Some(cancelled);
+                            ui.set_status("本地识别中  ·  Esc 取消".into());
+                        } else {
+                            ui.set_status("识别忙，请重试".into());
+                        }
+                        return false;
+                    }
+                    Output::Copy(
+                        data.clone(),
+                        rect,
+                        a.marks.clone(),
+                        ui.window().scale_factor(),
+                    )
+                };
+                if d.jobs.output.try_send(job).is_ok() {
+                    return true;
+                }
+                ui.set_status("正在保存上一张，请重试".into());
+            }
+            _ => {}
+        }
+        false
+    });
+    if done {
+        close(ui);
+    }
+}
+fn bind(ui: &Overlay) {
+    let weak = ui.as_weak();
+    ui.window().on_close_requested(move || {
+        if let Some(ui) = weak.upgrade() {
+            close(&ui);
+        }
+        slint::CloseRequestResponse::KeepWindowShown
+    });
+    #[cfg(target_os = "macos")]
+    let weak = ui.as_weak();
+    ui.on_start(move || {
+        desktop(|d| {
+            if d.active.is_none() && !d.loading {
+                #[cfg(target_os = "macos")]
+                macos::remember_origin();
+                let id = d.sessions.start();
+                d.loading = d.jobs.capture.try_send(Job::Grab(id)).is_ok();
+                #[cfg(target_os = "macos")]
+                if d.loading {
+                    weak.unwrap()
+                        .window()
+                        .with_winit_window(|w| macos::stage(w, false));
+                }
+            }
+        })
+    });
+    let weak = ui.as_weak();
+    ui.on_action(move |key| action(&weak.unwrap(), &key));
+    let weak = ui.as_weak();
+    ui.on_nudge(move |dx, dy| {
+        desktop(|d| {
+            if let Some(a) = d.active.as_mut()
+                && a.marks.is_empty()
+                && a.scan.is_none()
+                && a.selection.nudge(dx, dy)
+            {
+                paint(&weak.unwrap(), a);
+            }
+        })
+    });
+    let weak = ui.as_weak();
+    ui.on_input(move |kind, u, v| {
+        let ui = weak.unwrap();
+        let Some((x, y)) = desktop(|d| {
+            let a = d.active.as_mut()?;
+            let (w, h) = a.bounds;
+            let p = (
+                ((u * w as f32) as i32).clamp(0, w - 1),
+                ((v * h as f32) as i32).clamp(0, h - 1),
+            );
+            if kind == 0 {
+                if a.motion.push(p, false) {
+                    ui.window().with_winit_window(|w| w.request_redraw());
+                }
+                None
+            } else {
+                Some(p)
+            }
+        }) else {
+            return;
+        };
+        flush(&ui);
+        pointer(&ui, kind, x, y);
+        if kind == 2 {
+            ui.window().with_winit_window(|w| w.request_redraw());
+        }
+    });
+    let weak = ui.as_weak();
+    ui.window().on_winit_window_event(move |_, event| {
+        use slint::winit_030::{EventResult, winit::event::WindowEvent};
+        if matches!(event, WindowEvent::RedrawRequested) {
+            flush(&weak.unwrap());
+        }
+        EventResult::Propagate
+    });
+    #[cfg(target_os = "macos")]
+    {
+        let weak = ui.as_weak();
+        ui.window()
+            .set_rendering_notifier(move |state, _| {
+                if matches!(state, slint::RenderingState::BeforeRendering) {
+                    flush(&weak.unwrap());
+                }
+                if matches!(state, slint::RenderingState::AfterRendering) {
+                    #[cfg(feature = "probe")]
+                    {
+                        unsafe extern "C" {
+                            fn probe_content(content: u64);
+                        }
+                        let ui = weak.unwrap();
+                        let signature = (u64::from(ui.get_selected()) << 62)
+                            | (u64::from(ui.get_w().to_bits()) << 31)
+                            | u64::from(ui.get_h().to_bits());
+                        unsafe {
+                            probe_content(signature);
+                        }
+                    }
+                    let ticket = desktop(|d| {
+                        d.active
+                            .as_ref()
+                            .filter(|a| !a.revealed || a.read.is_some())
+                            .map(|a| a.ticket)
+                    });
+                    if let Some(id) = ticket {
+                        let _ = weak.upgrade_in_event_loop(move |ui| {
+                            if !desktop(|d| d.sessions.accepts(id)) {
+                                return;
+                            }
+                            ui.window().with_winit_window(|w| macos::stage(w, true));
+                            desktop(|d| {
+                                if let Some(a) = d.active.as_mut() {
+                                    a.revealed = true;
+                                }
+                            });
+                            begin_read(&ui);
+                        });
+                    }
+                }
+            })
+            .unwrap();
+    }
+}
+fn main() -> anyhow::Result<()> {
+    // Development builds only accept an explicit separate library destination.
+    let root = std::path::PathBuf::from(
+        std::env::var_os("KIRI_DEV_LIBRARY")
+            .ok_or_else(|| anyhow::anyhow!("Set KIRI_DEV_LIBRARY to a new empty directory"))?,
+    );
+    std::fs::create_dir(&root)?;
+    let ui = initialize(root)?;
+    let keys = GlobalHotKeyManager::new()?;
+    let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyK);
+    let weak = ui.as_weak();
+    GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
+        if event.id() == hotkey.id() && event.state() == HotKeyState::Pressed {
+            let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_start());
+        }
+    }));
+    keys.register(hotkey)?;
+    slint::run_event_loop_until_quit()?;
+    Ok(())
+}
+
+#[cfg(all(feature = "probe", target_os = "macos"))]
+#[path = "../../tests/roundtrip.rs"]
+mod probe;
+#[cfg(all(feature = "probe", target_os = "macos"))]
+#[allow(unused_imports)]
+pub use probe::run_probe;
+
+pub fn initialize(root: std::path::PathBuf) -> anyhow::Result<Overlay> {
+    let instance = wgpu::Instance::default();
+    let adapter = futures_lite::future::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, queue) =
+        futures_lite::future::block_on(adapter.request_device(&Default::default()))?;
+    let backend = slint::BackendSelector::new();
+    #[cfg(target_os = "macos")]
+    let backend = {
+        use slint::winit_030::winit::{
+            event_loop::EventLoop,
+            platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS},
+        };
+        let mut builder = EventLoop::with_user_event();
+        builder
+            .with_activation_policy(ActivationPolicy::Accessory)
+            .with_default_menu(false)
+            .with_activate_ignoring_other_apps(false);
+        backend.with_winit_event_loop_builder(builder)
+    };
+    backend
+        .backend_name("winit".into())
+        .renderer_name("femtovg-wgpu".into())
+        .require_wgpu_30(slint::wgpu_30::WGPUConfiguration::Manual {
+            instance,
+            adapter,
+            device: device.clone(),
+            queue,
+        })
+        .select()?;
+    let ui = Overlay::new()?;
+    let jobs = work::spawn(ui.as_weak(), device, root);
+    DESKTOP.with_borrow_mut(|slot| {
+        *slot = Some(Desktop {
+            sessions: Sessions::default(),
+            active: None,
+            jobs,
+            loading: false,
+        })
+    });
+    bind(&ui);
+    Ok(ui)
+}
