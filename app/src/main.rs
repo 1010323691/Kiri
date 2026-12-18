@@ -2,6 +2,7 @@
 #[path = "../../platform/macos/mod.rs"]
 mod macos;
 slint::include_modules!();
+mod pin;
 #[path = "../../render/mod.rs"]
 mod render;
 mod work;
@@ -14,6 +15,7 @@ use kiri_core::{
     selection::{Button, Input, Outcome, Phase, SelectionMachine},
     session::{Motion, Sessions, Ticket},
 };
+use render::Mark;
 use slint::{ComponentHandle, wgpu_30::wgpu, winit_030::WinitWindowAccessor};
 use std::{
     cell::RefCell,
@@ -32,7 +34,9 @@ struct Active {
     bounds: (i32, i32),
     selection: SelectionMachine,
     motion: Motion,
-    marks: Vec<PxRect>,
+    marks: Vec<Mark>,
+    redo: Vec<Mark>,
+    ink: Vec<(i32, i32)>,
     anchor: Option<(i32, i32)>,
     color: String,
     deferred: Option<String>,
@@ -113,6 +117,8 @@ fn receive(ui: &Overlay, reply: Reply) {
                     selection: SelectionMachine::new(vec![bounds], vec![12]),
                     motion: Motion::default(),
                     marks: vec![],
+                    redo: vec![],
+                    ink: vec![],
                     anchor: None,
                     color: String::new(),
                     deferred: None,
@@ -211,14 +217,6 @@ pub fn close(ui: &Overlay) {
     ui.set_py(0);
 }
 
-fn segment(r: PxRect, origin: PxRect, scale: f32) -> Segment {
-    Segment {
-        x: (r.x - origin.x) as f32 / scale,
-        y: (r.y - origin.y) as f32 / scale,
-        w: r.w as f32 / scale,
-        h: r.h as f32 / scale,
-    }
-}
 fn paint(ui: &Overlay, a: &Active) {
     let r = a.selection.rect().unwrap_or_default();
     let (w, h) = a.bounds;
@@ -235,7 +233,7 @@ fn refresh_marks(ui: &Overlay, a: &Active) {
         ui.set_marks(
             a.marks
                 .iter()
-                .map(|r| segment(*r, rect, ui.window().scale_factor()))
+                .map(|r| r.preview(rect, ui.window().scale_factor()))
                 .collect::<Vec<_>>()
                 .as_slice()
                 .into(),
@@ -256,26 +254,53 @@ fn pointer(ui: &Overlay, kind: i32, x: i32, y: i32) {
             let [r, g, b, _] = p.get_pixel(x as _, y as _).0;
             a.color = format!("#{r:02X}{g:02X}{b:02X}");
         }
-        if ui.get_tool() == "rect"
+        let tool = ui.get_tool();
+        if tool != "move"
             && let Some(rect) = a.selection.rect()
         {
             match kind {
-                1 if rect.contains(x, y) => a.anchor = Some((x, y)),
+                1 if rect.contains(x, y) => {
+                    a.anchor = Some((x, y));
+                    a.ink.clear();
+                    ui.set_draft(Default::default());
+                    if tool == "ink" {
+                        a.ink.push((x, y));
+                    }
+                }
                 0 | 2 if a.anchor.is_some() => {
-                    let m = PxRect::from_corners(
-                        a.anchor.unwrap(),
-                        (
-                            x.clamp(rect.x, rect.right()),
-                            y.clamp(rect.y, rect.bottom()),
-                        ),
+                    let start = a.anchor.unwrap();
+                    let end = (
+                        x.clamp(rect.x, rect.right()),
+                        y.clamp(rect.y, rect.bottom()),
                     );
-                    ui.set_draft(segment(m, rect, ui.window().scale_factor()));
+                    let mark = match tool.as_str() {
+                        "line" => Mark::Line(start, end),
+                        "arrow" => Mark::Arrow(start, end),
+                        "ink" => {
+                            if a.ink.last() != Some(&end) && a.ink.len() < 100000 {
+                                a.ink.push(end);
+                            }
+                            Mark::Ink(std::mem::take(&mut a.ink))
+                        }
+                        _ => Mark::Box(PxRect::from_corners(start, end)),
+                    };
                     if kind == 2 {
-                        if !m.is_empty() && a.marks.len() < 2048 {
-                            a.marks.push(m);
+                        if mark.valid()
+                            && a.marks.len() < 2048
+                            && mark.samples() + a.marks.iter().map(Mark::samples).sum::<usize>()
+                                <= 100000
+                        {
+                            a.marks.push(mark);
+                            a.redo.clear();
                             refresh_marks(ui, a);
                         }
                         a.anchor = None;
+                        ui.set_draft(Default::default());
+                    } else {
+                        ui.set_draft(mark.preview(rect, ui.window().scale_factor()));
+                        if let Mark::Ink(ink) = mark {
+                            a.ink = ink;
+                        }
                     }
                 }
                 3 => return true,
@@ -331,7 +356,21 @@ fn begin_read(ui: &Overlay) {
 }
 fn flush(ui: &Overlay) {
     let latest = desktop(|d| d.active.as_mut()?.motion.take());
-    if let Some(((x, y), _)) = latest {
+    if let Some(((x, y), stroke)) = latest {
+        if !stroke.is_empty() {
+            desktop(|d| {
+                if let Some(a) = d.active.as_mut()
+                    && let Some(r) = a.selection.rect()
+                {
+                    for (x, y) in stroke {
+                        let p = (x.clamp(r.x, r.right()), y.clamp(r.y, r.bottom()));
+                        if a.ink.len() < 100000 && a.ink.last() != Some(&p) {
+                            a.ink.push(p);
+                        }
+                    }
+                }
+            });
+        }
         pointer(ui, 0, x, y);
     }
 }
@@ -348,13 +387,24 @@ fn action(ui: &Overlay, key: &str) {
             return false;
         }
         match key {
-            "rect" => ui.set_tool(key.into()),
-            "move" if a.marks.is_empty() => ui.set_tool(key.into()),
+            "rect" | "line" | "arrow" | "ink" => ui.set_tool(key.into()),
+            "move" if a.marks.is_empty() => {
+                a.redo.clear();
+                ui.set_tool(key.into());
+            }
             "undo" => {
-                a.marks.pop();
+                if let Some(mark) = a.marks.pop() {
+                    a.redo.push(mark);
+                }
                 refresh_marks(ui, a);
             }
-            "done" | "color" | "ocr" | "qr" => {
+            "redo" if ui.get_tool() != "move" => {
+                if let Some(mark) = a.redo.pop() {
+                    a.marks.push(mark);
+                }
+                refresh_marks(ui, a);
+            }
+            "done" | "color" | "ocr" | "qr" | "pin" => {
                 let Some(data) = &a.pixels else {
                     a.deferred = Some(key.to_owned());
                     return false;
@@ -384,6 +434,7 @@ fn action(ui: &Overlay, key: &str) {
                         return false;
                     }
                     Output::Copy(
+                        key == "pin",
                         data.clone(),
                         rect,
                         a.marks.clone(),
@@ -454,7 +505,9 @@ fn bind(ui: &Overlay) {
                 ((v * h as f32) as i32).clamp(0, h - 1),
             );
             if kind == 0 {
-                if a.motion.push(p, false) {
+                if a.motion
+                    .push(p, a.anchor.is_some() && ui.get_tool() == "ink")
+                {
                     ui.window().with_winit_window(|w| w.request_redraw());
                 }
                 None
@@ -533,6 +586,8 @@ fn main() -> anyhow::Result<()> {
     );
     std::fs::create_dir(&root)?;
     let ui = initialize(root)?;
+    #[cfg(target_os = "macos")]
+    macos::tray(&ui);
     let keys = GlobalHotKeyManager::new()?;
     let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyK);
     let weak = ui.as_weak();
@@ -542,7 +597,13 @@ fn main() -> anyhow::Result<()> {
         }
     }));
     keys.register(hotkey)?;
-    slint::run_event_loop_until_quit()?;
+    let result = slint::run_event_loop_until_quit();
+    let _ = keys.unregister(hotkey);
+    close(&ui);
+    if let Some(d) = DESKTOP.with_borrow_mut(Option::take) {
+        d.jobs.shutdown();
+    }
+    result?;
     Ok(())
 }
 

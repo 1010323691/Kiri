@@ -47,7 +47,8 @@ pub enum Job {
     Retire(Frozen),
 }
 pub enum Output {
-    Copy(Arc<RgbaImage>, PxRect, Vec<PxRect>, f32),
+    Clipboard(Arc<RgbaImage>),
+    Copy(bool, Arc<RgbaImage>, PxRect, Vec<render::Mark>, f32),
     Text(String),
 }
 pub enum Reply {
@@ -92,6 +93,7 @@ impl Scan {
     }
 }
 pub struct Workers {
+    threads: [std::thread::JoinHandle<()>; 3],
     pub capture: SyncSender<Job>,
     pub output: SyncSender<Output>,
     pub scan: SyncSender<Scan>,
@@ -100,7 +102,7 @@ pub fn spawn(ui: slint::Weak<Overlay>, device: wgpu::Device, root: std::path::Pa
     let (capture, rx) = sync_channel(6);
     let (scan, requests) = sync_channel::<Scan>(1);
     let target = ui.clone();
-    std::thread::spawn(move || {
+    let recognition = std::thread::spawn(move || {
         for request in requests {
             if request.cancelled.load(std::sync::atomic::Ordering::Acquire) {
                 continue;
@@ -114,7 +116,7 @@ pub fn spawn(ui: slint::Weak<Overlay>, device: wgpu::Device, root: std::path::Pa
             }
         }
     });
-    std::thread::spawn(move || {
+    let grab = std::thread::spawn(move || {
         while let Ok(job) = rx.recv() {
             let reply = match job {
                 Job::Grab(id) => {
@@ -146,17 +148,31 @@ pub fn spawn(ui: slint::Weak<Overlay>, device: wgpu::Device, root: std::path::Pa
         }
     });
     let (output, commands) = sync_channel(2);
-    std::thread::spawn(move || {
+    let write = std::thread::spawn(move || {
         // Keep clipboard ownership alive between captures on X11.
         let mut clipboard = None;
         for job in commands {
             let result = (|| -> anyhow::Result<()> {
+                if let Output::Copy(true, frame, rect, marks, scale) = job {
+                    let data = render::Export::crop(&frame, rect, &marks, scale)?.rendered;
+                    slint::invoke_from_event_loop(move || {
+                        if let Err(e) = pin::show(data) {
+                            eprintln!("Pin failed: {e}");
+                        }
+                    })?;
+                    return Ok(());
+                }
                 if clipboard.is_none() {
                     clipboard = Some(arboard::Clipboard::new()?);
                 }
                 let target = clipboard.as_mut().unwrap();
                 match job {
-                    Output::Copy(frame, rect, marks, scale) => {
+                    Output::Clipboard(data) => target.set_image(arboard::ImageData {
+                        width: data.width() as _,
+                        height: data.height() as _,
+                        bytes: std::borrow::Cow::Borrowed(data.as_raw()),
+                    })?,
+                    Output::Copy(_, frame, rect, marks, scale) => {
                         let export = render::Export::crop(&frame, rect, &marks, scale)?;
                         target.set_image(arboard::ImageData {
                             width: rect.w as _,
@@ -175,8 +191,21 @@ pub fn spawn(ui: slint::Weak<Overlay>, device: wgpu::Device, root: std::path::Pa
         }
     });
     Workers {
+        threads: [recognition, grab, write],
         capture,
         output,
         scan,
+    }
+}
+
+// Only at process exit. An overlay dismissal must never block the event loop.
+impl Workers {
+    pub fn shutdown(self) {
+        drop((self.capture, self.output, self.scan));
+        for worker in self.threads {
+            if worker.join().is_err() {
+                eprintln!("Worker exited unexpectedly");
+            }
+        }
     }
 }

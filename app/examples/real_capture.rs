@@ -13,9 +13,17 @@ fn main() -> anyhow::Result<()> {
     use std::time::{Duration, Instant};
     unsafe extern "C" {
         fn install_probe();
+        fn probe_rss() -> u64;
         fn probe_clock() -> f64;
         fn CGPreflightScreenCaptureAccess() -> bool;
     }
+    anyhow::ensure!(
+        std::env::args().any(|a| a == "--timings"),
+        "explicit --timings required"
+    );
+    let drag = std::env::args().any(|a| a == "--drag");
+    let warm = std::env::args().any(|a| a == "--warm");
+    let cycles = if warm { 101 } else { 3 };
     let start = Instant::now();
     anyhow::ensure!(
         unsafe { CGPreflightScreenCaptureAccess() },
@@ -47,6 +55,7 @@ fn main() -> anyhow::Result<()> {
             let elapsed = when.elapsed().as_secs_f32();
             match step {
                 0 if elapsed >= 0.25 => {
+                    eprintln!("idle,{cycle},{}", unsafe { probe_rss() });
                     eprintln!("start,{cycle},{:.9}", clock());
                     ui.invoke_start();
                     when = Instant::now();
@@ -98,7 +107,14 @@ fn main() -> anyhow::Result<()> {
                         }
                     });
                 }
-                3 if elapsed < (if cycle == 2 { 5. } else { 0.2 }) => {}
+                3 if elapsed
+                    < (if drag {
+                        30.25
+                    } else if !warm && cycle == 2 {
+                        5.
+                    } else {
+                        0.2
+                    }) => {}
                 3 => {
                     moving
                         .take()
@@ -115,7 +131,7 @@ fn main() -> anyhow::Result<()> {
                     desktop::close(&ui);
                     when = Instant::now();
                     cycle += 1;
-                    step = if cycle == 3 { 5 } else { 0 };
+                    step = if cycle == cycles { 5 } else { 0 };
                 }
                 5 if elapsed > 0.25 => {
                     slint::quit_event_loop().unwrap();

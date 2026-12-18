@@ -66,17 +66,35 @@ pub fn run_probe() -> anyhow::Result<()> {
         ui.invoke_input(1, 0.3, 0.3);
         ui.invoke_input(2, 0.4, 0.4);
         assert_eq!(slint::Model::row_count(&ui.get_marks()), 1);
-        ui.invoke_action("cancel".into());
-        assert!(!ui.get_selected() && ui.get_frame().size().width == 1);
-        let next = desktop(|d| d.sessions.start());
-        receive(&ui, Reply::Frame(id, Ok(Frozen::Metal(t.clone()))));
-        assert!(!ui.window().is_visible());
-        receive(&ui, Reply::Frame(next, Ok(Frozen::Metal(second))));
-        assert_eq!(ui.get_w(), 0.);
-        assert_eq!(slint::Model::row_count(&ui.get_marks()), 0);
-        slint::Timer::single_shot(Duration::from_millis(250), move || {
-            close(&ui);
-            slint::quit_event_loop().unwrap();
+        for key in ["line", "arrow", "ink"] {
+            ui.invoke_action(key.into());
+            ui.invoke_input(1, 0.3, 0.3);
+            for i in 0..1000 {
+                ui.invoke_input(0, 0.3 + i as f32 / 3000., 0.6);
+            }
+            ui.invoke_input(2, 0.7, 0.7);
+        }
+        ui.invoke_action("undo".into());
+        assert_eq!(slint::Model::row_count(&ui.get_marks()), 3);
+        ui.invoke_action("redo".into());
+        assert_eq!(slint::Model::row_count(&ui.get_marks()), 4);
+        desktop(|d| {
+            let a = d.active.as_ref().unwrap();
+            assert_eq!(a.marks[3].samples(), 1002);
+        });
+        slint::Timer::single_shot(Duration::from_millis(150), move || {
+            ui.invoke_action("cancel".into());
+            assert!(!ui.get_selected() && ui.get_frame().size().width == 1);
+            let next = desktop(|d| d.sessions.start());
+            receive(&ui, Reply::Frame(id, Ok(Frozen::Metal(t.clone()))));
+            assert!(!ui.window().is_visible());
+            receive(&ui, Reply::Frame(next, Ok(Frozen::Metal(second))));
+            assert_eq!(ui.get_w(), 0.);
+            assert_eq!(slint::Model::row_count(&ui.get_marks()), 0);
+            slint::Timer::single_shot(Duration::from_millis(250), move || {
+                close(&ui);
+                slint::quit_event_loop().unwrap();
+            });
         });
     });
     slint::run_event_loop_until_quit()?;

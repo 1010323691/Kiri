@@ -1,3 +1,4 @@
+#import <QuartzCore/CATransaction.h>
 #import <Metal/Metal.h>
 #import <stdatomic.h>
 #import <QuartzCore/CAMetalLayer.h>
@@ -165,14 +166,49 @@ void kiri_setup_overlay(void *rawView) {
 
 void kiri_prime(void *rawView) {
     NSWindow *window = ((__bridge NSView *)rawView).window;
-    if (!window) return;
+    if (!window || !window.contentView.layer) return;
     kiri_setup_overlay(rawView);
     window.ignoresMouseEvents = YES;
-    window.alphaValue = 0;
+    window.opaque = NO;
+    window.backgroundColor = NSColor.clearColor;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    window.contentView.layer.opacity = 0;
+    [CATransaction commit];
     [window orderFrontRegardless];
 }
 void kiri_reveal(void *rawView) {
     NSWindow *window = ((__bridge NSView *)rawView).window;
     window.ignoresMouseEvents = NO;
-    window.alphaValue = 1;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    window.contentView.layer.opacity = 1;
+    [CATransaction commit];
+}
+
+@interface KiriMenu : NSObject
+@property(nonatomic, strong) NSStatusItem *item;
+@property(nonatomic, assign) void (*action)(int);
+@end
+@implementation KiriMenu
+- (void)invoke:(NSMenuItem *)sender { self.action((int)sender.tag); }
+@end
+
+void kiri_tray(void (*callback)(int)) {
+    static KiriMenu *owner;
+    owner = [KiriMenu new];
+    owner.action = callback;
+    owner.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+    NSStatusBarButton *button = owner.item.button;
+    button.image = [NSImage imageWithSystemSymbolName:@"viewfinder" accessibilityDescription:@"Kiri Slint"];
+    if (!button.image) button.title = @"K";
+    button.toolTip = @"Kiri Slint";
+    NSMenu *menu = [NSMenu new];
+    for (NSString *name in @[@"截图    ⌃⌥K", @"退出 Kiri Slint"]) {
+        NSMenuItem *entry = [[NSMenuItem alloc] initWithTitle:name action:@selector(invoke:) keyEquivalent:@""];
+        entry.target = owner;
+        entry.tag = menu.numberOfItems;
+        [menu addItem:entry];
+    }
+    owner.item.menu = menu;
 }

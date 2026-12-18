@@ -112,3 +112,28 @@ pub fn stage(window: &slint::winit_030::winit::window::Window, reveal: bool) {
         }
     }
 }
+
+thread_local! {
+    static TRAY_UI: std::cell::RefCell<Option<slint::Weak<super::Overlay>>> = const {std::cell::RefCell::new(None)};
+}
+pub fn tray(ui: &super::Overlay) {
+    use slint::ComponentHandle;
+    unsafe extern "C" {
+        fn kiri_tray(cb: extern "C" fn(i32));
+    }
+    extern "C" fn event(tag: i32) {
+        TRAY_UI.with_borrow(|slot| {
+            if let Some(weak) = slot {
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if tag == 0 {
+                        ui.invoke_start();
+                    } else {
+                        let _ = slint::quit_event_loop();
+                    }
+                });
+            }
+        });
+    }
+    TRAY_UI.with_borrow_mut(|slot| *slot = Some(ui.as_weak()));
+    unsafe { kiri_tray(event) }
+}

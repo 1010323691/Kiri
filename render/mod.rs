@@ -1,3 +1,4 @@
+mod vector;
 use anyhow::{Result, ensure};
 use image::{ImageFormat, RgbaImage};
 use kiri_core::{
@@ -5,7 +6,8 @@ use kiri_core::{
     geom::PxRect,
 };
 use std::io::Cursor;
-use tiny_skia::{Paint, PathBuilder, PixmapMut, Rect, Stroke, Transform};
+use tiny_skia::{Paint, PathBuilder, PixmapMut, Stroke, Transform};
+pub use vector::Mark;
 
 pub struct Export {
     pub source: RgbaImage,
@@ -18,7 +20,7 @@ fn png(image: &RgbaImage) -> Result<Vec<u8>> {
     Ok(bytes.into_inner())
 }
 impl Export {
-    pub fn crop(frame: &RgbaImage, rect: PxRect, marks: &[PxRect], scale: f32) -> Result<Self> {
+    pub fn crop(frame: &RgbaImage, rect: PxRect, marks: &[Mark], scale: f32) -> Result<Self> {
         ensure!(
             !rect.is_empty() && rect.clamp_to(frame.width() as _, frame.height() as _) == rect,
             "Invalid crop"
@@ -46,24 +48,13 @@ impl Export {
             ..Default::default()
         };
         for (i, m) in marks.iter().enumerate() {
-            let x = m.x - rect.x;
-            let y = m.y - rect.y;
-            let Some(bounds) = Rect::from_xywh(x as _, y as _, m.w as _, m.h as _) else {
+            let Some(path) = m.raster(rect, scale) else {
                 continue;
             };
-            let path = PathBuilder::from_rect(bounds);
             surface.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
-            document.marks.push(AnnotationMark::Rectangle {
-                id: (i + 1) as f64,
-                rect: AnnotationRect {
-                    x: x.into(),
-                    y: y.into(),
-                    width: m.w.into(),
-                    height: m.h.into(),
-                },
-                color: AnnotationColor::Cherry,
-                width: stroke.width.into(),
-            });
+            document
+                .marks
+                .push(m.project((i + 1) as f64, rect, stroke.width.into()));
         }
         document.validate().map_err(anyhow::Error::msg)?;
         Ok(Self {
@@ -106,7 +97,7 @@ mod tests {
         let out = Export::crop(
             &frame,
             PxRect::new(12, 12, 64, 64),
-            &[PxRect::new(24, 24, 16, 16)],
+            &[Mark::Box(PxRect::new(24, 24, 16, 16))],
             2.,
         )
         .unwrap();
