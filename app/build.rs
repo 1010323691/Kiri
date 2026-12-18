@@ -4,12 +4,13 @@ fn main() {
         println!("cargo:rerun-if-changed=../platform/macos/capture.m");
         println!("cargo:rerun-if-changed=../platform/macos/playback.m");
         println!("cargo:rerun-if-changed=../platform/macos/record.m");
-        for file in ["macos_media.m", "video_export.m"] {
+        for file in ["macos_media.m", "video_export.m", "macos_startup.m"] {
             println!("cargo:rerun-if-changed=../src-tauri/src/{file}");
         }
         cc::Build::new()
             .file("../src-tauri/src/macos_media.m")
             .file("../src-tauri/src/video_export.m")
+            .file("../src-tauri/src/macos_startup.m")
             .flag("-fobjc-arc")
             .flag("-fmodules")
             .flag("-Wno-deprecated-declarations")
@@ -26,6 +27,8 @@ fn main() {
             .compile("kiri_capture");
         for framework in [
             "AVFoundation",
+            "ServiceManagement",
+            "CoreServices",
             "CoreGraphics",
             "Foundation",
             "ImageIO",

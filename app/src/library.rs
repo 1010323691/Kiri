@@ -61,8 +61,7 @@ pub fn open(overlay: &Overlay) {
             return;
         }
     };
-    ui.set_auto_save(settings::AUTO_SAVE.load(Ordering::Acquire));
-    ui.set_shortcut(settings::current().into());
+    settings::populate(&ui);
     ui.set_can_video(true);
     let weak = ui.as_weak();
     let shot = overlay.as_weak();
@@ -341,6 +340,21 @@ fn import(files: Vec<PathBuf>) {
         Ok(())
     });
 }
+fn startup(ui: &Library, change: Option<bool>) -> Result<()> {
+    use kiri_desktop::startup::native;
+    if std::env::var_os("KIRI_DEV_LIBRARY").is_some() {
+        return Ok(());
+    }
+    let state = match change {
+        Some(value) => native::set(value),
+        None => native::get(),
+    }
+    .map_err(anyhow::Error::msg)?;
+    ui.set_login_ready(state.supported);
+    ui.set_login_enabled(state.enabled);
+    ui.set_login_pending(state.requires_approval);
+    Ok(())
+}
 fn action(ui: &Library, key: &str) -> Result<()> {
     match key {
         "photo" => {
@@ -365,12 +379,20 @@ fn action(ui: &Library, key: &str) -> Result<()> {
             });
             return Ok(());
         }
+        "login" => return startup(ui, Some(!ui.get_login_enabled())),
+        "login-approval" => {
+            return kiri_desktop::startup::native::open_settings().map_err(anyhow::Error::msg);
+        }
         "settings" => {
+            if ui.get_settings() {
+                settings::populate(ui);
+                startup(ui, None)?;
+            }
             movie::visibility(!ui.get_settings());
             return Ok(());
         }
         "apply" => {
-            settings::apply(&ui.get_shortcut(), ui.get_auto_save())?;
+            settings::apply(ui)?;
             ui.set_info("设置已保存".into());
             ui.set_settings(false);
             movie::visibility(true);

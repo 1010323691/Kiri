@@ -24,12 +24,21 @@ export component Library inherits Window {
     in-out property<string> query;
     in-out property<string> field;
     in-out property<string> shortcut;
+    in-out property<string> record-key;
+    in-out property<string> ocr-key;
+    in-out property<string> library-key;
+    in-out property<string> pause-key;
+    in-out property<string> stop-key;
+
     in property<string> location;
     in property<string> info;
     in property<string> title-text;
     in property<string> note;
     in property<image> picture;
     in property<bool> movie;
+    in property<bool> login-ready;
+    in property<bool> login-enabled;
+    in property<bool> login-pending;
     in property<bool> busy;
     in property<bool> can-video;
     in property<bool> playing;
@@ -131,11 +140,24 @@ export component Library inherits Window {
     if root.settings:Rectangle {
         x:16px;y:64px;width:root.width - 32px;height:root.height - 112px;background:white;border-radius:12px;
         TouchArea {}
-        VerticalLayout {padding:30px;spacing:16px;alignment:start;
+        VerticalLayout {padding:24px;spacing:10px;alignment:start;
             Text {text:"偏好设置";font-size:21px;font-weight:700;color:#142f59;}
-            Text {text:"截图快捷键";color:#34496a;}
-            LineEdit {text<=>root.shortcut;placeholder-text:"Control+Alt+KeyK";}
-            CheckBox {text:"复制后自动保存到素材库";checked<=>root.auto-save;}
+            Text {text:"全局快捷键    ·    留空即可禁用";color:#34496a;}
+            HorizontalLayout {spacing:12px;
+                VerticalLayout {spacing:4px;Text {text:"截图";color:#34496a;}LineEdit {text<=>root.shortcut;placeholder-text:"已禁用";}}
+                VerticalLayout {spacing:4px;Text {text:"录屏";color:#34496a;}LineEdit {text<=>root.record-key;placeholder-text:"已禁用";}}
+                VerticalLayout {spacing:4px;Text {text:"文字识别";color:#34496a;}LineEdit {text<=>root.ocr-key;placeholder-text:"已禁用";}}
+            }
+            HorizontalLayout {spacing:12px;
+                VerticalLayout {spacing:4px;Text {text:"素材库";color:#34496a;}LineEdit {text<=>root.library-key;placeholder-text:"已禁用";}}
+                VerticalLayout {spacing:4px;Text {text:"暂停 / 继续";color:#34496a;}LineEdit {text<=>root.pause-key;placeholder-text:"已禁用";}}
+                VerticalLayout {spacing:4px;Text {text:"停止录制";color:#34496a;}LineEdit {text<=>root.stop-key;placeholder-text:"已禁用";}}
+            }
+            HorizontalLayout {spacing:12px;alignment:start;
+                CheckBox {text:"复制后自动保存到素材库";checked<=>root.auto-save;}
+                if root.login-ready:Tool {label:root.login-enabled?"关闭登录自启":"开启登录自启";pressed=>{root.action("login");}}
+                if root.login-pending:Tool {label:"前往系统批准";pressed=>{root.action("login-approval");}}
+            }
             Text {text:"素材库位置";color:#34496a;}
             Text {text:root.location;overflow:elide;color:#55708f;}
             HorizontalLayout {spacing:8px;alignment:start;

@@ -43,6 +43,8 @@ pub mod microphone {
         pub use crate::win::cpal_input_device;
     }
 }
+#[path = "../../src-tauri/src/startup_native.rs"]
+pub mod startup;
 #[cfg(windows)]
 #[path = "../../platform/windows/mod.rs"]
 pub mod win;

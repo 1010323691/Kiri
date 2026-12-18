@@ -3,6 +3,7 @@ use kiri_desktop as _;
 #[path = "../../platform/macos/mod.rs"]
 mod macos;
 slint::include_modules!();
+mod commands;
 mod library;
 mod movie;
 mod photo;
@@ -11,6 +12,12 @@ mod pin;
 mod render;
 mod session;
 mod settings;
+#[cfg(windows)]
+#[path = "../../platform/windows/tray.rs"]
+mod tray;
+#[cfg(target_os = "linux")]
+#[path = "../../platform/linux/tray.rs"]
+mod tray;
 mod work;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use kiri_core::{
@@ -215,6 +222,7 @@ pub fn close(ui: &Overlay) {
     let _ = ui.hide();
     #[cfg(target_os = "macos")]
     macos::restore_origin();
+    commands::clear();
     desktop(|d| {
         d.sessions.cancel();
         d.loading = false;
@@ -688,6 +696,9 @@ fn bind(ui: &Overlay) {
         flush(&ui);
         pointer(&ui, kind, x, y);
         if kind == 2 {
+            if ui.get_selected() {
+                commands::selected(&ui);
+            }
             ui.window().with_winit_window(|w| w.request_redraw());
         }
     });
@@ -754,19 +765,32 @@ fn main() -> anyhow::Result<()> {
     };
     let dir = settings::config(&root);
     std::fs::create_dir_all(&dir)?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join("native.lock"))?;
-    lock.try_lock()
-        .map_err(|_| anyhow::anyhow!("Kiri Slint is already running"))?;
+    let cmd = commands::parse(std::env::args().skip(1))?;
+    let Some((_owner, incoming)) = commands::claim(&dir, cmd)? else {
+        return Ok(());
+    };
     let ui = initialize(root.clone())?;
-    settings::install(&root, &ui)?;
+    if let Err(e) = settings::install(&root, &ui) {
+        library::error(format!("{e:#}"));
+    }
     #[cfg(target_os = "macos")]
     macos::tray(&ui);
     #[cfg(not(target_os = "macos"))]
-    library::open(&ui);
+    let _tray = tray::install(&ui).map_err(|e| {
+        eprintln!("Tray unavailable: {e}");
+        library::open(&ui);
+    });
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        for command in cmd.into_iter().chain(incoming) {
+            if weak
+                .upgrade_in_event_loop(move |ui| commands::run(&ui, command))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
     let result = slint::run_event_loop_until_quit();
     close(&ui);
     if let Some(d) = DESKTOP.with_borrow_mut(Option::take) {

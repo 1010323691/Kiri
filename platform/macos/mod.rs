@@ -125,21 +125,7 @@ pub fn tray(ui: &super::Overlay) {
         TRAY_UI.with_borrow(|slot| {
             if let Some(weak) = slot {
                 let _ = weak.upgrade_in_event_loop(move |ui| {
-                    if tag == 0 {
-                        super::library::open(&ui);
-                    } else if tag == 1 {
-                        ui.invoke_start();
-                    } else if (2..=4).contains(&tag) {
-                        super::session::control(["pause", "finish", "cancel"][(tag - 2) as usize]);
-                    } else {
-                        if super::session::active() {
-                            super::library::error("请先结束录屏或长图会话".into());
-                        } else if super::library::current().is_some_and(|u| u.get_busy()) {
-                            super::library::error("导出中，请先取消或等待完成".into());
-                        } else if super::photo::can_leave() && super::movie::can_leave() {
-                            let _ = slint::quit_event_loop();
-                        }
-                    }
+                    super::commands::tray(&ui, tag as usize);
                 });
             }
         });

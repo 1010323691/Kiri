@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 moxcms="0.8.1"
+notify="8.2"
 log="0.4"
 thiserror="2"
 tempfile = "3"
@@ -60,11 +61,12 @@ url="2"
 
 [target.'cfg(windows)'.dependencies]
 windows-capture="2.0"
+tray-icon={version="0.24",default-features=false}
 windows-future="0.3.2"
 cpal="0.18"
 windows={version="0.62",features=[
  "Graphics_Capture","Security_Authorization_AppCapabilityAccess","Win32_Foundation",
- "Win32_Graphics_Gdi","Win32_Graphics_Dwm","Win32_Media_MediaFoundation",
+ "Win32_System_Registry","Win32_Security","Win32_Graphics_Gdi","Win32_Graphics_Dwm","Win32_Media_MediaFoundation",
  "Win32_UI_WindowsAndMessaging","Win32_System_Threading","Win32_System_Com",
  "Win32_System_Com_StructuredStorage","Win32_Storage_FileSystem","Win32_System_Ole",
  "Media_Transcoding","Foundation_Collections","Media_Editing","Media_Effects",
@@ -74,6 +76,7 @@ windows={version="0.62",features=[
 
 [target.'cfg(target_os="linux")'.dependencies]
 glib="0.20"
+ksni={version="0.3",features=["blocking"]}
 gstreamer="0.23"
 gstreamer-app="0.23"
 gstreamer-video="0.23"

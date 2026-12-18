@@ -57,6 +57,12 @@ fn update(ui: &Handle, text: String, paused: bool, busy: bool) {
 pub fn control(key: &str) {
     let u = PANEL.with_borrow(|slot| slot.as_ref().map(ComponentHandle::clone_strong));
     if let Some(u) = u {
+        let key = match key {
+            "toggle-record" if !u.get_scrolling() => "pause",
+            "stop-record" if !u.get_scrolling() => "finish",
+            "finish-scroll" if u.get_scrolling() => "finish",
+            other => other,
+        };
         if key == "pause" && u.get_started() && !u.get_busy() {
             u.invoke_command("pause".into());
         }
@@ -139,6 +145,9 @@ pub fn open(mut rect: PxRect, bounds: Target, scroll: bool) -> Result<()> {
     native::place(&panel, &bounds, rect)?;
     let weak = panel.as_weak();
     PANEL.replace(Some(panel));
+    if !scroll {
+        settings::recording(true);
+    }
 
     std::thread::spawn(move || {
         let result = (|| -> Result<()> {
@@ -178,6 +187,9 @@ pub fn open(mut rect: PxRect, bounds: Target, scroll: bool) -> Result<()> {
         let _ = weak.upgrade_in_event_loop(move |u| {
             let _ = u.hide();
             PANEL.take();
+            if !scroll {
+                settings::recording(false);
+            }
             if let Err(e) = result {
                 library::error(format!("{e:#}"));
             }
