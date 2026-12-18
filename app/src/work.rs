@@ -226,7 +226,11 @@ pub fn spawn(ui: slint::Weak<Overlay>, device: wgpu::Device, root: std::path::Pa
                                 context =
                                     Some(LibraryContext::resident(root.clone(), config.clone())?);
                             }
-                            export.save(context.as_mut().unwrap().library_mut()?)?;
+                            let ctx = context.as_mut().unwrap();
+                            let asset = export.persist(ctx.library_mut()?)?;
+                            if settings::INDEX.load(Ordering::Acquire) {
+                                recognition::index(ctx, &asset);
+                            }
                             let _ = slint::invoke_from_event_loop(library::refresh);
                         }
                     }

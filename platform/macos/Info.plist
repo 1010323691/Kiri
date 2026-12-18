@@ -9,6 +9,6 @@
 <key>CFBundleVersion</key><string>1</string>
 <key>CFBundleShortVersionString</key><string>1.7.1</string>
 <key>LSUIElement</key><true/>
-<key>NSMicrophoneUsageDescription</key><string>仅在录屏时选择麦克风后录制声音。</string>
+<key>NSMicrophoneUsageDescription</key><string>仅在测试麦克风音量或启用麦克风录屏时访问输入设备。</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

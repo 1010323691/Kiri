@@ -1,7 +1,7 @@
-import { Locale } from "library.slint";
-export { Locale }
+import { Locale, Brush, BrushBar } from "library.slint";
+export { Locale, Brush }
 import { LineEdit } from "std-widgets.slint";
-export { Library, AssetRow, SessionPanel, Photo, Recognition } from "library.slint";
+export { ClipBlock, Library, AssetRow, SessionPanel, Photo, Recognition } from "library.slint";
 component Stroke inherits Path {
     in property <string> shape;
     x:0px; y:0px;
@@ -138,6 +138,10 @@ export component Overlay inherits Window {
     in property<float> th;
     changed typing => {
         if self.typing { input-text.focus(); } else {focus.focus();}
+    }
+    if root.selected && root.tool!="move" && !root.typing && !root.dimensions:BrushBar {
+        tool:root.tool;width:min(root.width - 12px,910px);x:bar.x;
+        y:bar.y+86px<=root.height?bar.y+44px:max(0px,bar.y - 42px);
     }
     // Keep the toolbar instantiated through selection changes.
     bar := Rectangle {

@@ -20,6 +20,7 @@ unsafe extern "C" {
         mic: bool,
         cursor: bool,
         clicks: bool,
+        uid: *const c_char,
     ) -> *mut c_void;
     fn kiri_record_active(rec: *mut c_void) -> bool;
     fn kiri_record_end(rec: *mut c_void) -> bool;
@@ -79,6 +80,7 @@ pub(super) fn record(
     let tmp = tempfile::Builder::new()
         .prefix("session-")
         .tempdir_in(&dir)?;
+    let uid = CString::new(opt.uid.clone())?;
     let mut parts = vec![];
     let mut elapsed = Duration::ZERO;
     let result = (|| -> Result<work::Task> {
@@ -94,6 +96,7 @@ pub(super) fn record(
                     opt.mic,
                     opt.cursor,
                     opt.clicks,
+                    uid.as_ptr(),
                 )
             };
             ensure!(
@@ -140,7 +143,9 @@ pub(super) fn record(
         let (w, h, d) = macos_media::probe_media(&movie)?;
         let store = RecordingRecoveryStore::new(dir);
         let pending = store.persist(&movie, w, h, d)?;
+        let detail = Detail::begin(&pending, opt.gif);
         Ok(Box::new(move |ctx| {
+            let _detail = detail;
             import(ctx.library_mut()?, &store, pending, opt.gif)?;
             let _ = slint::invoke_from_event_loop(library::refresh);
             Ok(())
@@ -173,7 +178,17 @@ pub fn check_region() -> Result<()> {
     for i in 0..2 {
         let file = dir.path().join(format!("test{i}.mp4"));
         let name = CString::new(file.as_os_str().as_encoded_bytes())?;
-        let ptr = unsafe { kiri_record_begin(r.0, name.as_ptr(), false, false, false, false) };
+        let ptr = unsafe {
+            kiri_record_begin(
+                r.0,
+                name.as_ptr(),
+                false,
+                false,
+                false,
+                false,
+                std::ptr::null(),
+            )
+        };
         ensure!(!ptr.is_null(), "record start failed");
         let rec = Recorder(ptr);
         std::thread::sleep(Duration::from_millis(850));
@@ -233,4 +248,59 @@ pub(super) fn place(panel: &SessionPanel, bounds: &Target, r: PxRect) -> Result<
     });
     ensure!(placed == Some(true), "显示器已更改，请重新选择录制区域");
     Ok(())
+}
+unsafe extern "C" {
+    fn kiri_inputs() -> *mut c_char;
+    fn kiri_free_inputs(data: *mut c_char);
+    fn kiri_meter_begin(uid: *const c_char) -> *mut c_void;
+    fn kiri_meter_read(meter: *mut c_void) -> f32;
+    fn kiri_meter_stop(meter: *mut c_void);
+}
+pub(super) fn inputs() -> Vec<(String, String)> {
+    let mut devices = vec![(String::new(), "系统默认输入".into())];
+    unsafe {
+        let data = kiri_inputs();
+        if !data.is_null() {
+            let list = serde_json::from_slice::<Vec<(String, String)>>(
+                std::ffi::CStr::from_ptr(data).to_bytes(),
+            );
+            kiri_free_inputs(data);
+            if let Ok(more) = list {
+                devices.extend(more)
+            }
+        }
+    }
+    devices
+}
+pub(super) fn meter(ui: Handle, uid: String, stop: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        let Ok(uid) = CString::new(uid) else { return };
+        let meter = unsafe { kiri_meter_begin(uid.as_ptr()) };
+        let mut failed = meter.is_null();
+        if !failed {
+            let start = Instant::now();
+            while !stop.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(15) {
+                let level = unsafe { kiri_meter_read(meter) };
+                if level < 0. {
+                    failed = true;
+                    break;
+                }
+                if ui
+                    .upgrade_in_event_loop(move |u| u.set_level(level))
+                    .is_err()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            unsafe { kiri_meter_stop(meter) }
+        }
+        let _ = ui.upgrade_in_event_loop(move |u| {
+            u.set_level(0.);
+            u.set_meter(false);
+            if failed {
+                u.set_status("请检查麦克风权限和输入设备".into());
+            }
+        });
+    });
 }

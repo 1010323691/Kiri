@@ -50,7 +50,7 @@ impl Export {
             ..Default::default()
         };
         for (i, m) in marks.iter().enumerate() {
-            if let Mark::Label(..) = m {
+            if let Mark::Label(..) | Mark::Styled(..) = m {
                 ensure!(m.valid(), "标注内容或范围无效");
                 layer::composite(
                     &mut rendered,
@@ -104,9 +104,15 @@ impl Export {
         })
     }
     pub fn save(&self, library: &mut AssetLibrary) -> Result<()> {
+        self.persist(library).map(|_| ())
+    }
+    pub fn persist(
+        &self,
+        library: &mut AssetLibrary,
+    ) -> Result<kiri_core::core::asset::CaptureAsset> {
         let (w, h) = (self.source.width() as i64, self.source.height() as i64);
         let data = png(&self.rendered)?;
-        if self.document.has_marks() {
+        let saved = if self.document.has_marks() {
             library.import_data_with_annotation_project(
                 &data,
                 CaptureKind::Image,
@@ -118,11 +124,11 @@ impl Export {
                 None,
                 &png(&self.source)?,
                 &serde_json::to_value(&self.document)?,
-            )?;
+            )?
         } else {
-            library.import_data(&data, CaptureKind::Image, "png", w, h, None, None, None)?;
-        }
-        Ok(())
+            library.import_data(&data, CaptureKind::Image, "png", w, h, None, None, None)?
+        };
+        Ok(saved)
     }
 }
 

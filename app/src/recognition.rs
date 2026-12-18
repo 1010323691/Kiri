@@ -77,28 +77,31 @@ impl Report {
         }
     }
 }
-pub fn history(text: String, qr: bool) -> Result<()> {
-    let codes = if qr {
-        vec![qr::describe(0, [[0.; 2]; 4], Some(text.clone()))]
-    } else {
-        vec![]
-    };
-    show(
-        Report {
-            png: vec![],
-            width: 0,
-            height: 0,
-            text,
-            codes,
-            qr,
-        },
-        None,
-    )
-}
 pub fn show(report: Report, overlay: Option<slint::Weak<Overlay>>) -> Result<()> {
+    present(report, overlay, None, false)
+}
+type History = (uuid::Uuid, Option<uuid::Uuid>, String, bool);
+fn present(
+    report: Report,
+    overlay: Option<slint::Weak<Overlay>>,
+    history: Option<History>,
+    run: bool,
+) -> Result<()> {
     let ui = Recognition::new()?;
     locale::init(ui.global::<Locale>());
-    ui.set_history(overlay.is_none());
+    ui.set_history(history.is_some());
+    ui.set_corrected(history.as_ref().is_some_and(|v| v.3));
+    ui.set_can_reselect(overlay.is_some());
+    let stop = std::rc::Rc::new(RefCell::new(None::<Arc<AtomicBool>>));
+    let token = stop.clone();
+    ui.window().on_close_requested(move || {
+        if let Some(flag) = token.take() {
+            flag.store(true, Ordering::Release)
+        }
+        slint::CloseRequestResponse::HideWindow
+    });
+    #[cfg(target_os = "macos")]
+    let profiles = profiles::bind(&ui, !report.qr)?;
     let report = Arc::new(report);
     report.present(&ui, 0);
     let at = Cell::new(0usize);
@@ -108,8 +111,35 @@ pub fn show(report: Report, overlay: Option<slint::Weak<Overlay>>) -> Result<()>
         let i = at.get();
         let text = ui.get_result().to_string();
         match key.as_str() {
-            "remote" if !ui.get_history() && !report.qr && !ui.get_pending() => {
-                if let Err(err) = remote(&ui, report.clone()) {
+            #[cfg(target_os = "macos")]
+            k if k.starts_with("profile-") => {
+                if let Err(e) = profiles::action(&ui, &profiles, k) {
+                    ui.set_status(e.to_string().into());
+                }
+            }
+            "stop-ocr" => {
+                if let Some(flag) = stop.take() {
+                    flag.store(true, Ordering::Release);
+                }
+                ui.set_running(false);
+                ui.set_pending(false);
+                ui.set_status("已取消".into());
+            }
+            "local" if !ui.get_pending() && !report.qr => {
+                let flag = Arc::new(AtomicBool::new(false));
+                stop.replace(Some(flag.clone()));
+                local(&ui, report.clone(), flag);
+            }
+            "remote" if !report.qr && !ui.get_pending() => {
+                let flag = Arc::new(AtomicBool::new(false));
+                stop.replace(Some(flag.clone()));
+                #[cfg(target_os = "macos")]
+                let credential = profiles::credential(&ui, &profiles);
+                #[cfg(not(target_os = "macos"))]
+                let credential = Ok(None);
+                if let Err(err) =
+                    credential.and_then(|secret| remote(&ui, report.clone(), secret, flag))
+                {
                     ui.set_status(err.to_string().into());
                 }
             }
@@ -166,6 +196,53 @@ pub fn show(report: Report, overlay: Option<slint::Weak<Overlay>>) -> Result<()>
                     });
                 }
             }
+            "save" | "restore-text" if history.is_some() && !report.qr && !ui.get_pending() => {
+                let (id, rev, old, corrected) = history.clone().unwrap();
+                let replace = key == "save";
+                let fresh = replace && !text.trim().is_empty() && ui.get_fresh().as_str() == text;
+                if (!replace || (fresh && corrected))
+                    && rfd::MessageDialog::new()
+                        .set_description(if fresh {
+                            "用这次识别的结果替换原文及已保存的修订？"
+                        } else {
+                            "还原为上次识别的原文？"
+                        })
+                        .set_buttons(rfd::MessageButtons::YesNo)
+                        .show()
+                        != rfd::MessageDialogResult::Yes
+                {
+                    return;
+                }
+                let weak = ui.as_weak();
+                ui.set_pending(true);
+                let job = Output::Library(Box::new(move |ctx| {
+                    let result = (|| -> Result<()> {
+                        let lib = ctx.library_mut()?;
+                        if fresh {
+                            lib.replace_ocr_recognition(&id, rev, corrected, text)?
+                                .context("识别内容为空")?;
+                        } else {
+                            lib.update_ocr_text(&id, &old, rev, replace.then_some(text))?;
+                        }
+                        Ok(())
+                    })();
+                    let _ = weak.upgrade_in_event_loop(move |ui| {
+                        ui.set_pending(false);
+                        match result {
+                            Ok(()) => {
+                                let _ = ui.hide();
+                                library::refresh();
+                            }
+                            Err(e) => ui.set_status(e.to_string().into()),
+                        }
+                    });
+                    Ok(())
+                }));
+                if desktop(|d| d.jobs.output.try_send(job).is_err()) {
+                    ui.set_pending(false);
+                    ui.set_status("保存队列忙".into());
+                }
+            }
             "save" if !ui.get_pending() && !ui.get_history() => {
                 let weak = ui.as_weak();
                 let data = report.clone();
@@ -197,6 +274,9 @@ pub fn show(report: Report, overlay: Option<slint::Weak<Overlay>>) -> Result<()>
         }
     });
     ui.show()?;
+    if run {
+        ui.invoke_action("local".into());
+    }
     Ok(())
 }
 #[test]
@@ -244,15 +324,28 @@ fn destination(raw: &str, model: &str) -> Result<url::Url> {
     );
     Ok(endpoint)
 }
-fn remote(ui: &Recognition, report: Arc<Report>) -> Result<()> {
+fn remote(
+    ui: &Recognition,
+    report: Arc<Report>,
+    saved: Option<(url::Url, secrecy::SecretString)>,
+    flag: Arc<AtomicBool>,
+) -> Result<()> {
     let model = ui.get_model_name().trim().to_owned();
-    let endpoint = destination(&ui.get_endpoint(), &model)?;
+    let endpoint = match &saved {
+        Some((url, _)) => destination(url.as_str(), &model)?,
+        None => destination(&ui.get_endpoint(), &model)?,
+    };
     ensure!(
         !report.png.is_empty() && report.png.len() <= 20 * 1024 * 1024,
         "选区图片必须在 20 MiB 以内"
     );
-    ensure!(!ui.get_api_key().trim().is_empty(), "请输入 API 密钥");
-    let token = secrecy::SecretString::from(ui.get_api_key().to_string());
+    ensure!(
+        saved.is_some() || !ui.get_api_key().trim().is_empty(),
+        "请输入 API 密钥"
+    );
+    let token = saved
+        .map(|(_, secret)| secret)
+        .unwrap_or_else(|| secrecy::SecretString::from(ui.get_api_key().to_string()));
     ui.set_api_key("".into());
     let disclosure = format!(
         "服务来源  {}\n模型  {}\n选区  {} × {} 像素，PNG 共 {} 字节\n\n将发送这张选区图片并替换识别结果。仅此次有效。",
@@ -272,6 +365,7 @@ fn remote(ui: &Recognition, report: Arc<Report>) -> Result<()> {
         return Ok(());
     }
     ui.set_pending(true);
+    ui.set_running(true);
     ui.set_status("正在识别，最多等待 45 秒…".into());
     let weak = ui.as_weak();
     std::thread::spawn(move || {
@@ -281,19 +375,25 @@ fn remote(ui: &Recognition, report: Arc<Report>) -> Result<()> {
                 .build()?;
             runtime.block_on(async {
                 let client = kiri_desktop::remote_ocr::RemoteOcrClient::new()?;
-                Ok(client
-                    .recognize(&endpoint, &model, &token, &report.png)
-                    .await?)
+                tokio::select!{
+                    result=client.recognize(&endpoint,&model,&token,&report.png)=>Ok(result?),
+                    _=async{while !flag.load(Ordering::Acquire){tokio::time::sleep(std::time::Duration::from_millis(50)).await;}}=>anyhow::bail!("取消"),
+                }
             })
         })();
         let _ = weak.upgrade_in_event_loop(move |ui| {
+            if flag.load(Ordering::Acquire) {
+                return;
+            }
+            ui.set_running(false);
             ui.set_pending(false);
             match result {
-                Ok(text) => {
+                Ok(text) if !text.trim().is_empty() => {
+                    ui.set_fresh(text.clone().into());
                     ui.set_result(text.into());
                     ui.set_status("远程识别完成，未自动保存".into());
                 }
-                Err(_) => ui.set_status("远程识别失败，保留原文，未重试".into()),
+                _ => ui.set_status("远程识别失败，保留原文，未重试".into()),
             }
         });
     });
@@ -314,4 +414,145 @@ fn reject_unsafe_ocr_destinations_before_confirmation() {
     assert!(destination("https://example.net/v1/chat/completions", "model").is_ok());
     assert!(destination("http://127.0.0.1:8000/v1/chat/completions", "model").is_ok());
     assert!(destination("https://example.net", "model\nspoof").is_err());
+}
+#[cfg(target_os = "macos")]
+mod profiles;
+fn recognize(png: &[u8], cancel: &AtomicBool) -> Result<String> {
+    let exe = std::env::current_exe()?;
+    #[cfg(target_os = "macos")]
+    let models = exe
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("Resources/models");
+    #[cfg(not(target_os = "macos"))]
+    let models = exe.with_file_name("models");
+    kiri_core::recognize_local(&models, png, cancel)
+}
+fn local(ui: &Recognition, data: Arc<Report>, cancel: Arc<AtomicBool>) {
+    ui.set_pending(true);
+    ui.set_running(true);
+    ui.set_status("正在本地识别…".into());
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let result = recognize(&data.png, &cancel);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if cancel.load(Ordering::Acquire) {
+                return;
+            }
+            ui.set_pending(false);
+            ui.set_running(false);
+            if let Ok(text) = result
+                && !text.trim().is_empty()
+            {
+                ui.set_fresh(text.clone().into());
+                ui.set_result(text.into());
+                ui.set_status("本地识别完成，保存后生效".into());
+            } else {
+                ui.set_status("未识别到文字或模型不可用，保留原文".into());
+            }
+        });
+    });
+}
+pub fn asset(
+    a: &kiri_core::core::asset::CaptureAsset,
+    path: &std::path::Path,
+    qr_mode: bool,
+) -> Result<()> {
+    ensure!(a.trashed_at.is_none(), "请先恢复素材");
+    let original = if qr_mode {
+        a.qr_text.clone()
+    } else {
+        a.ocr_text.clone()
+    };
+    let history = original
+        .clone()
+        .map(|s| (a.id, a.ocr_revision, s, a.ocr_original_text.is_some()));
+    let (w, h) = image::image_dimensions(path)?;
+    ensure!(w as u64 * h as u64 <= 33554432, "图片尺寸超限");
+    let png = render::png(&image::open(path)?.into_rgba8())?;
+    let mut data = Report {
+        png,
+        width: w,
+        height: h,
+        qr: qr_mode,
+        text: original.unwrap_or_default(),
+        codes: vec![],
+    };
+    if qr_mode {
+        data.codes = if history.is_some() {
+            vec![qr::describe(0, [[0.; 2]; 4], Some(data.text.clone()))]
+        } else {
+            qr::decode(&data.png).map_err(anyhow::Error::msg)?.2
+        };
+        ensure!(!data.codes.is_empty(), "未发现二维码");
+    }
+    let run = history.is_none() && !qr_mode;
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Err(e) = present(data, None, history, run) {
+            library::error(e.to_string());
+        }
+    });
+    Ok(())
+}
+pub fn index(
+    ctx: &kiri_core::core::library_location::LibraryContext,
+    a: &kiri_core::core::asset::CaptureAsset,
+) {
+    use std::sync::mpsc::{SyncSender, sync_channel};
+    type Job = (
+        uuid::Uuid,
+        uuid::Uuid,
+        uuid::Uuid,
+        Option<uuid::Uuid>,
+        std::path::PathBuf,
+        u64,
+    );
+    static WORKER: std::sync::OnceLock<SyncSender<Job>> = std::sync::OnceLock::new();
+    let sender = WORKER.get_or_init(|| {
+        let (tx, rx) = sync_channel::<Job>(8);
+        std::thread::spawn(move || {
+            for (lid, generation, id, rev, path, epoch) in rx {
+                if !settings::INDEX.load(Ordering::Acquire)
+                    || settings::INDEX_EPOCH.load(Ordering::Acquire) != epoch
+                {
+                    continue;
+                }
+                let Ok(meta) = path.symlink_metadata() else {
+                    continue;
+                };
+                if !meta.is_file() || meta.len() > 20 * 1024 * 1024 {
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(&path) else {
+                    continue;
+                };
+                let Ok(text) = recognize(&bytes, &AtomicBool::new(false)) else {
+                    continue;
+                };
+                let _ = slint::invoke_from_event_loop(move || {
+                    library::send(move |ctx| {
+                        if settings::INDEX.load(Ordering::Acquire)
+                            && settings::INDEX_EPOCH.load(Ordering::Acquire) == epoch
+                            && ctx.expected_library_id() == lid
+                            && ctx.expected_library_generation() == generation
+                        {
+                            ctx.library_mut()?.index_screenshot_text(&id, rev, text)?;
+                        }
+                        Ok(())
+                    });
+                });
+            }
+        });
+        tx
+    });
+    let _ = sender.try_send((
+        ctx.expected_library_id(),
+        ctx.expected_library_generation(),
+        a.id,
+        a.ocr_revision,
+        ctx.root().join("Assets").join(&a.filename),
+        settings::INDEX_EPOCH.load(Ordering::Acquire),
+    ));
 }

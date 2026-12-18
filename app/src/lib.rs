@@ -64,3 +64,11 @@ pub fn with_preview_layers<T>(
 
 #[path = "../../src-tauri/src/remote_ocr.rs"]
 pub mod remote_ocr;
+
+#[cfg(target_os = "macos")]
+#[path = "../../src-tauri/src/provider_store.rs"]
+pub mod providers;
+
+#[cfg(target_os = "macos")]
+#[path = "../../src-tauri/src/support_info.rs"]
+pub mod support_info;

@@ -163,7 +163,10 @@ impl Timeline {
                     }
                 }};
             }
-            if i < a {
+            if key == "layer-params" {
+                ensure!(i >= b, "请选择效果图层");
+                parameters(ui, edit.effects.get_mut(i - b).context("请选择效果图层")?);
+            } else if i < a {
                 modify!(edit.annotations, i, 1)
             } else if i < b {
                 modify!(edit.stickers, i - a, 2)
@@ -223,4 +226,11 @@ pub(super) fn load_sticker(path: PathBuf) -> Result<String> {
         img
     };
     png_url(&img.into_rgba8())
+}
+
+pub(super) fn parameters(ui: &Library, fx: &mut ProjectEffect) {
+    fx.strength = Some((ui.get_fx_power() as f64).clamp(0., 1.));
+    if matches!(fx.kind, ProjectEffectKind::Zoom | ProjectEffectKind::Fade) {
+        fx.transition = Some((ui.get_fx_ramp() as f64).clamp(0., 2.));
+    }
 }

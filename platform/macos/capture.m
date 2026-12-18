@@ -312,3 +312,14 @@ size_t kiri_windows(CGDirectDisplayID display,int w,int h,int32_t *out,size_t ma
         return count;
     }
 }
+bool kiri_copy_file(const char *path) {
+    @autoreleasepool {
+        NSURL *url=[NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+        NSPasteboard *pb=NSPasteboard.generalPasteboard;
+        [pb clearContents];
+        return [pb writeObjects:@[url]];
+    }
+}
+void kiri_dock(bool show) { [NSApp setActivationPolicy:show ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory]; }
+const char *kiri_locale(void) { return NSLocale.currentLocale.localeIdentifier.UTF8String; }
+bool kiri_record_supported(void) { if (@available(macOS 15.0,*)) return true; return false; }

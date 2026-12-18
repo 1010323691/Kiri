@@ -9,7 +9,7 @@ url="2"
 reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls-no-provider", "system-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 secrecy = "0.10"
-tokio={version="1",features=["rt","net","time"]}
+tokio={version="1",features=["rt","net","time","macros"]}
 moxcms="0.8.1"
 webbrowser="1.2"
 notify="8.2"
@@ -45,7 +45,9 @@ name = "canvas"
 required-features = ["probe"]
 
 [target.'cfg(target_os="macos")'.dependencies]
+keyring={version="3.6.3",default-features=false,features=["apple-native"]}
 objc2 = "0.6"
+objc2-foundation={version="0.3",default-features=false,features=["NSProcessInfo","NSString","std"]}
 objc2-metal = { version="0.3", default-features=false, features=["MTLTexture"] }
 
 

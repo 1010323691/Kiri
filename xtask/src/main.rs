@@ -287,3 +287,39 @@ mod tests {
         assert!(frames(&f).is_err());
     }
 }
+
+#[test]
+fn mac_audit_matches_command_baseline_and_source_anchors() {
+    let commands: Vec<_> = include_str!("../../tests/baseline.tsv")
+        .lines()
+        .filter_map(|line| line.strip_prefix("command\t"))
+        .collect();
+    let rows: Vec<_> = include_str!("../../docs/mac-command-audit.md")
+        .lines()
+        .filter(|line| line.starts_with('|') && line.as_bytes()[1].is_ascii_digit())
+        .collect();
+    assert_eq!(commands.len(), 135);
+    assert_eq!(commands.len(), rows.len());
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    for (i, (command, row)) in commands.into_iter().zip(rows).enumerate() {
+        let n = i + 1;
+        let col: Vec<_> = row.split('|').collect();
+        assert_eq!(col.len(), 8, "{row}");
+        assert_eq!(col[1], n.to_string());
+        assert_eq!(
+            command,
+            format!("{}\t{}", col[2].trim_matches('`'), col[3].trim_matches('`'))
+        );
+        match n {
+            40 | 110..=112 => assert_eq!(col[4], "仅 Linux"),
+            129 | 130 => assert_eq!(col[4], "禁用"),
+            _ => {
+                assert!(matches!(col[4], "架构替代" | "原生实现"));
+                let (file, anchor) = col[5].split_once(") ").unwrap();
+                let file = file.split_once("](../").unwrap().1;
+                let code = fs::read_to_string(root.join(file)).unwrap();
+                assert!(code.contains(anchor.trim_matches('`')), "{row}");
+            }
+        }
+    }
+}

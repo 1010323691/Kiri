@@ -252,12 +252,69 @@ fn show(mut sheet: Sheet) -> Result<()> {
         return Ok(());
     }
     let ui = Photo::new()?;
+    appearance::bind(ui.global::<Brush>());
     locale::init(ui.global::<Locale>());
     ui.set_copy_mode(sheet.id.is_none());
     let weak = ui.as_weak();
     ui.on_action(move |key| {
         let ui = weak.unwrap();
         if ui.get_busy() {
+            return;
+        }
+        if matches!(key.as_str(), "save-as" | "editor-qr") {
+            let Some(sheet) = CURRENT.with_borrow(|s| s.as_ref().map(|(_, m)| m.sheet.clone()))
+            else {
+                return;
+            };
+            let dest = if key == "save-as" {
+                let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("Kiri.png")
+                    .add_filter("PNG", &["png"])
+                    .save_file()
+                else {
+                    return;
+                };
+                Some(path)
+            } else {
+                None
+            };
+            let weak = ui.as_weak();
+            ui.set_busy(true);
+            std::thread::spawn(move || {
+                let result = (|| -> Result<_> {
+                    let png = render::png(&sheet.render()?.rendered)?;
+                    if let Some(path) = dest {
+                        let mut tmp =
+                            tempfile::NamedTempFile::new_in(path.parent().context("路径无效")?)?;
+                        std::io::Write::write_all(&mut tmp, &png)?;
+                        tmp.persist_noclobber(path)?;
+                        return Ok(None);
+                    }
+                    let (width, height, codes) =
+                        kiri_core::qr::decode(&png).map_err(anyhow::Error::msg)?;
+                    ensure!(!codes.is_empty(), "没有发现二维码");
+                    Ok(Some(recognition::Report {
+                        width,
+                        height,
+                        codes,
+                        png,
+                        qr: true,
+                        text: String::new(),
+                    }))
+                })();
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.set_busy(false);
+                    match result {
+                        Ok(Some(data)) => {
+                            if let Err(e) = recognition::show(data, None) {
+                                ui.set_info(e.to_string().into());
+                            }
+                        }
+                        Ok(None) => ui.set_info("已另存副本".into()),
+                        Err(e) => ui.set_info(e.to_string().into()),
+                    }
+                });
+            });
             return;
         }
         let sheet = CURRENT.with_borrow_mut(|slot| {
@@ -336,6 +393,7 @@ fn show(mut sheet: Sheet) -> Result<()> {
                     1 => Mark::Arrow(start, point),
                     2 => Mark::Line(start, point),
                     3 => Mark::Ink(points),
+                    4 | 5 if ui.global::<Brush>().get_mask()==2=>Mark::BrushMask(points,ui.get_tool()==5),
                     4 | 5 => Mark::Mask(r, ui.get_tool() == 5),
                     8 | 9 => Mark::Label(
                         r,
@@ -347,7 +405,7 @@ fn show(mut sheet: Sheet) -> Result<()> {
                                 .edits
                                 .iter()
                                 .filter(|op| {
-                                    matches!(op, Edit::Draw(Mark::Label(_, _, _, Some(_))))
+                                    matches!(op, Edit::Draw(m) if matches!(m.base(), Mark::Label(_, _, _, Some(_))))
                                 })
                                 .count())
                             .min(999) as u16
@@ -359,7 +417,7 @@ fn show(mut sheet: Sheet) -> Result<()> {
                 if !mark.valid() {
                     return None;
                 }
-                m.sheet.edits.push(Edit::Draw(mark));
+                m.sheet.edits.push(Edit::Draw(appearance::styled(mark)));
             }
             m.redo.clear();
             Some(m.sheet.clone())
@@ -538,4 +596,8 @@ pub fn ready() -> Option<Photo> {
             .filter(|(u, _)| !u.get_busy())
             .map(|(u, _)| u.clone_strong())
     })
+}
+
+pub fn is_open() -> bool {
+    CURRENT.with_borrow(Option::is_some)
 }

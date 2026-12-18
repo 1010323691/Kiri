@@ -123,7 +123,7 @@ impl Timeline {
     }
 }
 mod native;
-pub use native::{action, can_leave, close, open, seek, visibility};
+pub use native::{action, can_leave, close, open, reorder, seek, visibility};
 
 #[cfg(test)]
 mod tests {

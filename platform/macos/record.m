@@ -107,7 +107,7 @@ API_AVAILABLE(macos(15.0))
 -(void)recordingOutput:(SCRecordingOutput *)output didFailWithError:(NSError *)error { [self fail]; }
 -(void)stream:(SCStream *)stream didStopWithError:(NSError *)error { [self fail]; }
 @end
-void *kiri_record_begin(void *handle,const char *filename,bool system,bool mic,bool cursor,bool clicks) {
+void *kiri_record_begin(void *handle,const char *filename,bool system,bool mic,bool cursor,bool clicks,const char *uid) {
     @autoreleasepool {
         if (@available(macOS 15.0,*)) {
             KiriRegion *r=(__bridge KiriRegion *)handle;
@@ -122,6 +122,12 @@ void *kiri_record_begin(void *handle,const char *filename,bool system,bool mic,b
                 if (!waitFor(permission,30) || !allowed) return NULL;
             }
             SCStreamConfiguration *cfg=r.config;
+            if(mic && uid && *uid){
+                NSString *deviceID=[NSString stringWithUTF8String:uid];
+                AVCaptureDevice *device=[AVCaptureDevice deviceWithUniqueID:deviceID];
+                if (!device.connected || ![device hasMediaType:AVMediaTypeAudio]) return NULL;
+                cfg.microphoneCaptureDeviceID=deviceID;
+            }
             cfg.showMouseClicks=clicks;
             if (clicks) cfg.pixelFormat=kCVPixelFormatType_32BGRA;
             cfg.showsCursor=cursor; cfg.capturesAudio=system; cfg.captureMicrophone=mic;
@@ -162,4 +168,58 @@ bool kiri_record_end(void *handle) {
         }
         return false;
     }
+}
+
+// Metering is only started by an explicit button. Discard all samples after
+// reading their level. The serial owner stops the input before capture starts.
+@interface KiriMeter : NSObject<AVCaptureAudioDataOutputSampleBufferDelegate>
+@property(nonatomic,strong) AVCaptureSession *session;
+@property(atomic) float level;
+@end
+@implementation KiriMeter
+-(void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)buffer fromConnection:(AVCaptureConnection *)connection {
+    AVCaptureAudioChannel *channel=connection.audioChannels.firstObject;
+    self.level=channel ? MAX(0,MIN(1,(channel.averagePowerLevel+60)/60)) : 0;
+}
+@end
+char *kiri_inputs(void){
+    @autoreleasepool{
+        NSMutableArray *items=[NSMutableArray array];
+        if (@available(macOS 14.0,*)) for (AVCaptureDevice *d in [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:@[AVCaptureDeviceTypeMicrophone,AVCaptureDeviceTypeExternal] mediaType:AVMediaTypeAudio position:AVCaptureDevicePositionUnspecified].devices)
+            if (d.connected) [items addObject:@[d.uniqueID,d.localizedName]];
+        NSData *data=[NSJSONSerialization dataWithJSONObject:items options:0 error:nil];
+        return data ? strndup(data.bytes,data.length) : NULL;
+    }
+}
+void kiri_free_inputs(char *v){ free(v); }
+void *kiri_meter_begin(const char *uid){
+    @autoreleasepool{
+        dispatch_semaphore_t done=dispatch_semaphore_create(0);
+        __block BOOL allowed=NO;
+        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted){
+            allowed=granted; dispatch_semaphore_signal(done);
+        }];
+        if(!waitFor(done,30) || !allowed) return NULL;
+        AVCaptureDevice *d=*uid ? [AVCaptureDevice deviceWithUniqueID:[NSString stringWithUTF8String:uid]] : [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeAudio];
+        if (!d || !d.connected || ![d hasMediaType:AVMediaTypeAudio]) return NULL;
+        AVCaptureDeviceInput *input=[AVCaptureDeviceInput deviceInputWithDevice:d error:nil];
+        KiriMeter *m=[KiriMeter new];
+        m.session=[AVCaptureSession new];
+        if(!input || ![m.session canAddInput:input]) return NULL;
+        [m.session addInput:input];
+        AVCaptureAudioDataOutput *out=[AVCaptureAudioDataOutput new];
+        if(![m.session canAddOutput:out]) return NULL;
+        [m.session addOutput:out];
+        [out setSampleBufferDelegate:m queue:dispatch_queue_create("kiri.input-level",DISPATCH_QUEUE_SERIAL)];
+        [m.session startRunning];
+        if (!m.session.running) return NULL;
+        return (__bridge_retained void *)m;
+    }
+}
+float kiri_meter_read(void *meter){
+    KiriMeter *m=(__bridge KiriMeter *)meter;
+    return m.session.running ? m.level : -1;
+}
+void kiri_meter_stop(void *meter){
+    @autoreleasepool{KiriMeter *m=CFBridgingRelease(meter); [m.session stopRunning];}
 }

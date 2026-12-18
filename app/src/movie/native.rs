@@ -26,7 +26,25 @@ struct Editor {
     active: usize,
     _clock: slint::Timer,
 }
+struct QueuedExport {
+    id: uuid::Uuid,
+    path: PathBuf,
+    project: VideoProject,
+    gif: bool,
+}
+impl QueuedExport {
+    fn title(&self) -> slint::SharedString {
+        format!(
+            "{} · {}",
+            if self.gif { "GIF" } else { "MP4" },
+            self.path.file_name().unwrap_or_default().to_string_lossy()
+        )
+        .into()
+    }
+}
 thread_local! {
+    static WAITING:RefCell<std::collections::VecDeque<QueuedExport>>=const{RefCell::new(std::collections::VecDeque::new())};
+    static RUNNING:RefCell<Option<(uuid::Uuid,bool,slint::SharedString)>>=const{RefCell::new(None)};
     static EDITOR:RefCell<Option<Editor>>=const{RefCell::new(None)};
     static EXPORT:RefCell<Option<(ExportControl,GifControl)>>=const{RefCell::new(None)};
 }
@@ -123,6 +141,7 @@ pub fn open(
     ui.set_fx_text("".into());
     ui.set_layer_index(0);
     labels(ui, &project);
+    blocks(ui, &project);
     ui.set_preset(match project.preset {
         VideoProjectPreset::Original => 0,
         VideoProjectPreset::Share => 1,
@@ -267,7 +286,18 @@ pub fn action(ui: &Library, key: &str) -> Result<()> {
     execute(ui, key, None)
 }
 fn execute(ui: &Library, key: &str, sticker: Option<String>) -> Result<()> {
-    if key == "export" && ui.get_busy() {
+    if key == "cancel-job" {
+        let index = ui.get_job_index();
+        ensure!(index >= 0, "请选择导出任务");
+        if index > 0 {
+            WAITING
+                .with_borrow_mut(|q| q.remove(index as usize - 1))
+                .context("导出任务已变化")?;
+            ui.set_job_index(0);
+            show_jobs(ui);
+            ui.set_info("已移出导出队列".into());
+            return Ok(());
+        }
         EXPORT.with_borrow(|ctrl| {
             if let Some((video, gif)) = ctrl {
                 video.request_cancel();
@@ -378,6 +408,9 @@ fn execute(ui: &Library, key: &str, sticker: Option<String>) -> Result<()> {
                 seg.start,
                 seg.end,
             )?;
+            if let Some(fx) = e.timeline.project.edit.effects.last_mut() {
+                parameters(ui, fx);
+            }
         } else {
             e.timeline.change(key)?;
         }
@@ -401,6 +434,7 @@ fn execute(ui: &Library, key: &str, sticker: Option<String>) -> Result<()> {
                 .into(),
             );
         }
+        blocks(ui, &e.timeline.project);
         e.dirty = true;
         let t = e.timeline.project.playhead;
         unsafe {
@@ -411,10 +445,51 @@ fn execute(ui: &Library, key: &str, sticker: Option<String>) -> Result<()> {
         Ok(())
     })
 }
+fn show_jobs(ui: &Library) {
+    let mut names = Vec::new();
+    RUNNING.with_borrow(|r| {
+        if let Some((_, _, title)) = r {
+            names.push(format!("导出中 · {title}").into());
+        }
+    });
+    WAITING.with_borrow(|q| {
+        names.extend(
+            q.iter()
+                .map(|job| slint::SharedString::from(format!("等待 · {}", job.title()))),
+        )
+    });
+    ui.set_busy(!names.is_empty());
+    ui.set_export_jobs(slint::ModelRc::new(slint::VecModel::from(names)));
+}
 fn export(ui: &Library, e: &Editor, gif: bool) -> Result<()> {
-    ensure!(!ui.get_busy(), "正在导出");
-    let path = e.source.clone();
-    let project = e.timeline.project.clone();
+    let id = e.id;
+    ensure!(
+        !RUNNING.with_borrow(|r| r.as_ref().is_some_and(|(i, g, _)| *i == id && *g == gif))
+            && !WAITING.with_borrow(|q| q.iter().any(|j| j.id == id && j.gif == gif)),
+        "此素材的同格式任务已存在"
+    );
+    ensure!(WAITING.with_borrow(|q| q.len() < 8), "导出队列已满");
+    let job = QueuedExport {
+        id,
+        path: e.source.clone(),
+        project: e.timeline.project.clone(),
+        gif,
+    };
+    if ui.get_busy() {
+        WAITING.with_borrow_mut(|q| q.push_back(job));
+        show_jobs(ui);
+        return Ok(());
+    }
+    start_export(ui, job);
+    Ok(())
+}
+fn start_export(ui: &Library, job: QueuedExport) {
+    RUNNING.replace(Some((job.id, job.gif, job.title())));
+    ui.set_job_index(0);
+    show_jobs(ui);
+    let QueuedExport {
+        path, project, gif, ..
+    } = job;
     let ctrl = ExportControl::default();
     let gif_ctrl = GifControl::default();
     EXPORT.with_borrow_mut(|s| *s = Some((ctrl.clone(), gif_ctrl.clone())));
@@ -448,6 +523,19 @@ fn export(ui: &Library, e: &Editor, gif: bool) -> Result<()> {
             )?;
             let out = tempfile::TempPath::try_from_path(out)?;
             if gif {
+                let mut last = None;
+                let mut progress = |stage: &'static str, value: Option<f64>| {
+                    let pct = (value.unwrap_or_default().clamp(0., 1.) * 100.).round() as u8;
+                    if last == Some((stage, pct)) {
+                        return;
+                    }
+                    last = Some((stage, pct));
+                    let _ = weak.upgrade_in_event_loop(move |ui| {
+                        if ui.get_busy() {
+                            ui.set_info(format!("GIF {stage} · {pct}%").into());
+                        }
+                    });
+                };
                 #[cfg(windows)]
                 let (g, w, h, d) = {
                     let (file, seconds) = kiri_desktop::gif::export_gif_controlled(
@@ -455,14 +543,14 @@ fn export(ui: &Library, e: &Editor, gif: bool) -> Result<()> {
                         960,
                         15,
                         &gif_ctrl,
-                        &mut |_, _| {},
+                        &mut progress,
                     )?;
                     let (w, h) = image::image_dimensions(&file)?;
                     (file, i64::from(w), i64::from(h), Some(seconds))
                 };
                 #[cfg(not(windows))]
                 let (g, w, h, d) =
-                    media::export_gif_controlled(&out, 960, 15, &gif_ctrl, &mut |_, _| {})?;
+                    media::export_gif_controlled(&out, 960, 15, &gif_ctrl, &mut progress)?;
                 return Ok((
                     tempfile::TempPath::try_from_path(g)?,
                     w,
@@ -478,7 +566,13 @@ fn export(ui: &Library, e: &Editor, gif: bool) -> Result<()> {
             EXPORT.with_borrow_mut(|s| {
                 s.take();
             });
-            ui.set_busy(false);
+            RUNNING.take();
+            let next = WAITING.with_borrow_mut(|q| q.pop_front());
+            if let Some(job) = next {
+                start_export(&ui, job);
+            } else {
+                show_jobs(&ui);
+            }
             match result {
                 Err(e) => ui.set_info(e.to_string().into()),
                 Ok((file, w, h, d, kind, ext)) => {
@@ -497,7 +591,6 @@ fn export(ui: &Library, e: &Editor, gif: bool) -> Result<()> {
             }
         });
     });
-    Ok(())
 }
 
 fn effect_list(project: &VideoProject) -> Vec<VideoEffect> {
@@ -530,4 +623,67 @@ fn effect_list(project: &VideoProject) -> Vec<VideoEffect> {
             layer: e.layer.unwrap_or(-1),
         })
         .collect()
+}
+
+fn blocks(ui: &Library, p: &VideoProject) {
+    let mut offset = 0.;
+    let clips = &p.edit.segments;
+    let total = clips
+        .iter()
+        .map(|s| (s.end - s.start) / s.speed.unwrap_or(1.))
+        .sum::<f64>()
+        .max(0.001);
+    let items = clips
+        .iter()
+        .map(|s| {
+            let speed = s.speed.unwrap_or(1.);
+            let fraction = ((s.end - s.start) / speed / total) as f32;
+            let block = ClipBlock {
+                offset,
+                fraction,
+                start: s.start as _,
+                end: s.end as _,
+                speed: speed as _,
+            };
+            offset += fraction;
+            block
+        })
+        .collect::<Vec<_>>();
+    ui.set_clips(slint::ModelRc::new(slint::VecModel::from(items)));
+}
+pub fn reorder(ui: &Library, from: i32, pos: f32) {
+    use slint::Model;
+    let list = ui.get_clips();
+    if from < 0 || from as usize >= list.row_count() {
+        return;
+    }
+    let to = list
+        .iter()
+        .position(|s| pos < s.offset + s.fraction)
+        .unwrap_or(list.row_count() - 1);
+    if to == from as usize {
+        return;
+    }
+    EDITOR.with_borrow_mut(|slot| {
+        let Some(e) = slot else { return };
+        let t = &mut e.timeline;
+        if t.undo.len() >= 64 {
+            t.undo.remove(0);
+        }
+        t.undo.push(t.project.edit.clone());
+        let clips = &mut t.project.edit.segments;
+        let s = clips.remove(from as usize);
+        t.project.playhead = s.start;
+        clips.insert(to, s);
+        e.active = to;
+        e.dirty = true;
+        unsafe {
+            kiri_video_rate(0.);
+            kiri_video_seek(t.project.playhead, true);
+        }
+        ui.set_playing(false);
+        ui.set_position(t.project.playhead as _);
+        blocks(ui, &t.project);
+        update(ui, e);
+    });
 }

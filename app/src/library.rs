@@ -11,11 +11,14 @@ use std::{
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
+#[cfg(target_os = "macos")]
+pub(crate) mod mac;
 mod rows;
 
 thread_local! {
     static WINDOW:RefCell<Option<Library>>=const{RefCell::new(None)};
     static SEARCH:slint::Timer=Default::default();
+    static RECOVERY:RefCell<Option<String>>=const{RefCell::new(None)};
     static EPOCH:Cell<u64>=const{Cell::new(0)};
 }
 pub fn send(task: impl FnOnce(&mut LibraryContext) -> Result<()> + Send + 'static) {
@@ -29,9 +32,39 @@ pub fn send(task: impl FnOnce(&mut LibraryContext) -> Result<()> + Send + 'stati
     }
 }
 pub fn error(text: String) {
+    // Do not write filenames, API responses, recognized text or credentials to disk.
+    let dir = settings::directory();
+    if !dir.as_os_str().is_empty() {
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let dir = dir.join("Diagnostics");
+            if std::fs::create_dir_all(&dir).is_err() {
+                return;
+            }
+            let path = dir.join("errors.log");
+            if path.metadata().is_ok_and(|m| m.len() > 256 * 1024) {
+                let _ = std::fs::rename(&path, dir.join("previous.log"));
+            }
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let _ = writeln!(
+                    f,
+                    "{} native operation failed",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs()
+                );
+            }
+        });
+    }
     if let Some(ui) = current().filter(|u| u.window().is_visible()) {
         ui.set_info(text.into());
     } else {
+        RECOVERY.replace(Some(text.clone()));
         slint::Timer::single_shot(std::time::Duration::ZERO, move || {
             rfd::MessageDialog::new()
                 .set_title("Kiri Slint")
@@ -66,6 +99,7 @@ pub fn open(overlay: &Overlay) {
     settings::populate(&ui);
     locale::init(ui.global::<Locale>());
     ui.set_can_video(true);
+    ui.set_mac(cfg!(target_os = "macos"));
     let weak = ui.as_weak();
     let shot = overlay.as_weak();
     ui.on_action(move |key| {
@@ -99,6 +133,8 @@ pub fn open(overlay: &Overlay) {
         }
     });
     let weak = ui.as_weak();
+    let drag = ui.as_weak();
+    ui.on_reorder(move |i, x| movie::reorder(&drag.unwrap(), i, x));
     ui.on_seek(move |t, exact| movie::seek(&weak.unwrap(), t, exact));
     let weak = ui.as_weak();
     ui.window().on_close_requested(move || {
@@ -139,6 +175,7 @@ fn filtered(lib: &AssetLibrary, query: &str, section: i32) -> Vec<CaptureAsset> 
             3 => a.kind == CaptureKind::Video,
             4 => a.kind == CaptureKind::Gif,
             5 => a.ocr_text.is_some() || a.qr_text.is_some(),
+            7 => a.is_favorite && a.qr_text.is_some(),
             _ => true,
         })
         .collect()
@@ -164,7 +201,7 @@ fn reload(ui: &Library) {
                 return;
             }
             ui.set_location(root.clone().into());
-            ui.set_info(root.into());
+            ui.set_info(RECOVERY.take().unwrap_or(root).into());
             let rows = items
                 .iter()
                 .map(|a| AssetRow {
@@ -226,6 +263,7 @@ pub(super) fn select(ui: &Library, id: String) {
     movie::close();
     ui.set_uid(id.clone().into());
     ui.set_picture(Default::default());
+    ui.set_missing(false);
     ui.set_movie(false);
     ui.set_note("".into());
     ui.set_field("".into());
@@ -240,6 +278,16 @@ pub(super) fn select(ui: &Library, id: String) {
         let (lid, generation) = (ctx.expected_library_id(), ctx.expected_library_generation());
         let lib = ctx.library()?;
         let a = lib.asset_by_id(&key).context("素材不存在")?.clone();
+        if lib.asset_availability(&key)? == kiri_core::core::library::AssetAvailability::Missing {
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if ui.get_uid() == id.as_str() {
+                    describe(&ui, &a);
+                    ui.set_missing(true);
+                    ui.set_info("文件丢失，可重新定位".into());
+                }
+            });
+            return Ok(());
+        }
         let path = lib.readable_asset_url(&a)?;
         if a.kind == CaptureKind::Video && a.trashed_at.is_none() {
             let snapshot = lib.load_video_project(&key, lid, generation)?;
@@ -369,6 +417,10 @@ fn startup(ui: &Library, change: Option<bool>) -> Result<()> {
     Ok(())
 }
 fn action(ui: &Library, key: &str) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    if key.starts_with("mac-") {
+        return mac::action(ui, key);
+    }
     if key == "thumbnails" {
         rows::schedule(ui);
         return Ok(());
@@ -380,18 +432,13 @@ fn action(ui: &Library, key: &str) -> Result<()> {
         "history" => {
             let id = Uuid::parse_str(&ui.get_uid())?;
             send(move |ctx| {
-                let a = ctx.library()?.asset_by_id(&id).context("素材不存在")?;
-                let qr = a.qr_text.is_some();
-                let text = a
-                    .qr_text
-                    .clone()
-                    .or_else(|| a.ocr_text.clone())
-                    .context("未找到历史")?;
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Err(e) = recognition::history(text, qr) {
-                        error(e.to_string());
-                    }
-                });
+                let a = ctx
+                    .library()?
+                    .asset_by_id(&id)
+                    .context("素材不存在")?
+                    .clone();
+                let path = ctx.library()?.readable_asset_url(&a)?;
+                recognition::asset(&a, &path, a.qr_text.is_some())?;
                 Ok(())
             });
             return Ok(());
@@ -450,6 +497,10 @@ fn action(ui: &Library, key: &str) -> Result<()> {
             return Ok(());
         }
         "migrate" => {
+            ensure!(
+                !session::active() && !ui.get_busy() && !photo::is_open(),
+                "请先关闭编辑器或结束录制及导出"
+            );
             if !movie::can_leave() {
                 return Ok(());
             }

@@ -3,6 +3,7 @@ use kiri_desktop as _;
 #[path = "../../platform/macos/mod.rs"]
 mod macos;
 slint::include_modules!();
+mod appearance;
 mod commands;
 mod library;
 mod locale;
@@ -304,10 +305,12 @@ fn refresh_marks(ui: &Overlay, a: &mut Active) {
     if let Some(rect) = a.selection.rect() {
         // Rasterize only committed edits. Keep at most one in-flight job per
         // session and coalesce intermediate revisions while it runs.
-        if a.marks
-            .iter()
-            .any(|m| matches!(m, Mark::Mask(..) | Mark::Text(..) | Mark::Label(..)))
-        {
+        if a.marks.iter().any(|m| {
+            matches!(
+                m,
+                Mark::Mask(..) | Mark::Text(..) | Mark::Label(..) | Mark::Styled(..)
+            )
+        }) {
             let Some(frame) = a.pixels.clone() else {
                 return;
             };
@@ -389,7 +392,10 @@ fn pointer(ui: &Overlay, kind: i32, x: i32, y: i32) {
                     a.anchor = Some((x, y));
                     a.ink.clear();
                     ui.set_draft(Default::default());
-                    if tool == "ink" {
+                    if tool == "ink"
+                        || matches!(tool.as_str(), "mosaic" | "blur")
+                            && ui.global::<Brush>().get_mask() == 2
+                    {
                         a.ink.push((x, y));
                     }
                 }
@@ -400,6 +406,12 @@ fn pointer(ui: &Overlay, kind: i32, x: i32, y: i32) {
                         y.clamp(rect.y, rect.bottom()),
                     );
                     let mark = match tool.as_str() {
+                        "mosaic" | "blur" if ui.global::<Brush>().get_mask() == 2 => {
+                            if a.ink.last() != Some(&end) && a.ink.len() < 100000 {
+                                a.ink.push(end);
+                            }
+                            Mark::BrushMask(std::mem::take(&mut a.ink), tool == "blur")
+                        }
                         "mosaic" | "blur" => {
                             Mark::Mask(PxRect::from_corners(start, end), tool == "blur")
                         }
@@ -435,7 +447,7 @@ fn pointer(ui: &Overlay, kind: i32, x: i32, y: i32) {
                             && mark.samples() + a.marks.iter().map(Mark::samples).sum::<usize>()
                                 <= 100000
                         {
-                            a.marks.push(mark);
+                            a.marks.push(appearance::styled(mark));
                             a.redo.clear();
                             refresh_marks(ui, a);
                         }
@@ -443,7 +455,7 @@ fn pointer(ui: &Overlay, kind: i32, x: i32, y: i32) {
                         ui.set_draft(Default::default());
                     } else {
                         ui.set_draft(mark.preview(rect, ui.window().scale_factor()));
-                        if let Mark::Ink(ink) = mark {
+                        if let Mark::Ink(ink) | Mark::BrushMask(ink, _) = mark {
                             a.ink = ink;
                         }
                     }
@@ -579,7 +591,7 @@ fn action(ui: &Overlay, key: &str) {
                     .marks
                     .iter()
                     .filter_map(|m| {
-                        if let Mark::Text(_, s, _) | Mark::Label(_, s, ..) = m {
+                        if let Mark::Text(_, s, _) | Mark::Label(_, s, ..) = m.base() {
                             Some(s.encode_utf16().count())
                         } else {
                             None
@@ -601,7 +613,7 @@ fn action(ui: &Overlay, key: &str) {
                             (1 + a
                                 .marks
                                 .iter()
-                                .filter(|m| matches!(m, Mark::Label(_, _, _, Some(_))))
+                                .filter(|m| matches!(m.base(), Mark::Label(_, _, _, Some(_))))
                                 .count())
                             .min(999) as u16,
                         ),
@@ -612,7 +624,7 @@ fn action(ui: &Overlay, key: &str) {
                     ui.set_status("请检查标注范围，水印最多 512 个字符".into());
                     return;
                 }
-                a.marks.push(mark);
+                a.marks.push(appearance::styled(mark));
                 a.redo.clear();
                 refresh_marks(ui, a);
             }
@@ -653,6 +665,10 @@ fn action(ui: &Overlay, key: &str) {
         }
         return;
     }
+    if matches!(key, "blur" | "mosaic") {
+        ui.global::<Brush>()
+            .invoke_adjust("blur".into(), (key == "blur") as i32);
+    }
     let done = desktop(|d| {
         let Some(a) = d.active.as_mut() else {
             return false;
@@ -662,7 +678,9 @@ fn action(ui: &Overlay, key: &str) {
         }
         match key {
             "rect" | "line" | "arrow" | "ink" | "text" | "callout" | "watermark" | "mosaic"
-            | "blur" => ui.set_tool(key.into()),
+            | "blur" => {
+                ui.set_tool(key.into());
+            }
             "move" if a.marks.is_empty() => {
                 a.redo.clear();
                 ui.set_tool(key.into());
@@ -879,7 +897,9 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     };
     let ui = initialize(root.clone())?;
-    if let Err(e) = settings::install(&root, &ui) {
+    let result = settings::install(&root, &ui);
+    appearance::bind(ui.global::<Brush>());
+    if let Err(e) = result {
         library::error(format!("{e:#}"));
     }
     #[cfg(target_os = "macos")]
@@ -1015,6 +1035,11 @@ pub fn check_library() -> anyhow::Result<()> {
                     ui.invoke_action("play".into());
                     ui.invoke_seek(0.6, true);
                     ui.invoke_action("split".into());
+                    assert_eq!(ui.get_clips().row_count(), 2);
+                    ui.invoke_reorder(1, 0.);
+                    ui.invoke_action("undo".into());
+                    assert_eq!(ui.get_clips().row_count(), 2);
+                    ui.set_fx_power(0.67);
                     if ui.get_native_effects() {
                         ui.set_fx_tool(0);
                         ui.invoke_action("apply-effect".into());
@@ -1036,6 +1061,12 @@ pub fn check_library() -> anyhow::Result<()> {
                     assert!(ui.get_clip_info().contains("/2"));
                     ui.invoke_action("export".into());
                     assert!(ui.get_busy());
+                    ui.invoke_action("gif".into());
+                    ui.invoke_action("gif".into());
+                    assert_eq!(ui.get_export_jobs().row_count(), 2);
+                    ui.set_job_index(1);
+                    ui.invoke_action("cancel-job".into());
+                    assert_eq!(ui.get_export_jobs().row_count(), 1);
                     step = 14;
                 }
                 14 if !ui.get_busy() && ui.get_rows().row_count() == 5 => {

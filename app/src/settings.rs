@@ -35,7 +35,9 @@ struct Keys {
     file: PathBuf,
     document: serde_json::Value,
 }
-thread_local! {static KEYS:RefCell<Option<Keys>>=const{RefCell::new(None)};}
+pub static INDEX_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static INDEX: AtomicBool = AtomicBool::new(false);
+thread_local! {static DIR:RefCell<PathBuf>=Default::default();static KEYS:RefCell<Option<Keys>>=const{RefCell::new(None)};}
 pub fn config(root: &Path) -> PathBuf {
     if kiri_core::core::library::AssetLibrary::default_root_url().as_deref() == Some(root) {
         dirs::config_dir()
@@ -134,6 +136,7 @@ impl Keys {
 }
 pub fn install(root: &Path, ui: &Overlay) -> Result<()> {
     let dir = config(root);
+    DIR.replace(dir.clone());
     let file = dir.join("shortcuts.json");
     let doc = match fs::read(&file) {
         Ok(bytes) => serde_json::from_slice(&bytes)?,
@@ -143,6 +146,14 @@ pub fn install(root: &Path, ui: &Overlay) -> Result<()> {
         Err(e) => return Err(e.into()),
     };
     locale::load(ui, doc["nativeLanguage"].as_str().unwrap_or("zh-Hans"));
+    INDEX.store(
+        doc["nativeIndex"].as_bool().unwrap_or(false),
+        Ordering::Release,
+    );
+    #[cfg(target_os = "macos")]
+    if doc["nativeDock"] == true {
+        library::mac::dock(true);
+    }
     let legacy = fs::read_to_string(dir.join("capture-shortcut.txt")).ok();
     let bindings = configured(
         &doc,
@@ -156,6 +167,9 @@ pub fn install(root: &Path, ui: &Overlay) -> Result<()> {
                 let keys = slot.as_mut()?;
                 if ev.state() != HotKeyState::Pressed {
                     keys.held.remove(&ev.id());
+                    return None;
+                }
+                if library::current().is_some_and(|u| u.get_settings() && u.window().is_visible()) {
                     return None;
                 }
                 let idx = keys
@@ -210,10 +224,29 @@ pub fn recording(enabled: bool) {
     }
 }
 pub fn populate(ui: &Library) {
+    ui.set_index_ocr(INDEX.load(Ordering::Acquire));
+    ui.set_dock(KEYS.with_borrow(|v| v.as_ref().is_some_and(|k| k.document["nativeDock"] == true)));
     ui.set_language_choice(locale::current());
     let [a, b, c, d, e, f] = KEYS
         .with_borrow(|s| s.as_ref().map(|k| k.bindings).unwrap_or_default())
         .map(|h| slint::SharedString::from(h.map(HotKey::into_string).unwrap_or_default()));
+    if ui.get_settings() {
+        KEYS.with_borrow(|s| {
+            if let Some(keys) = s {
+                let missing = NAMES
+                    .iter()
+                    .enumerate()
+                    .take(if keys.recording { 6 } else { 4 })
+                    .filter_map(|(i, n)| (keys.bindings[i] != keys.registered[i]).then_some(*n))
+                    .collect::<Vec<_>>();
+                ui.set_info(if missing.is_empty() {
+                    "快捷键正常，编辑设置时暂停响应".into()
+                } else {
+                    format!("快捷键未注册，请重试 {}", missing.join("、")).into()
+                });
+            }
+        });
+    }
     ui.set_shortcut(a);
     ui.set_record_key(b);
     ui.set_ocr_key(c);
@@ -241,6 +274,8 @@ pub fn apply(ui: &Library) -> Result<()> {
         for (i, key) in new.iter().enumerate() {
             doc["bindings"][NAMES[i]] = serde_json::json!(key.map(HotKey::into_string));
         }
+        doc["nativeIndex"] = ui.get_index_ocr().into();
+        doc["nativeDock"] = ui.get_dock().into();
         doc["nativeAutoSave"] = save.into();
         doc["nativeLanguage"] = locale::code(ui.get_language_choice()).into();
         let mut temp = tempfile::NamedTempFile::new_in(k.file.parent().unwrap())?;
@@ -255,6 +290,11 @@ pub fn apply(ui: &Library) -> Result<()> {
         k.bindings = new;
         k.document = doc;
         AUTO_SAVE.store(save, Ordering::Release);
+        if INDEX.swap(ui.get_index_ocr(), Ordering::AcqRel) != ui.get_index_ocr() {
+            INDEX_EPOCH.fetch_add(1, Ordering::AcqRel);
+        }
+        #[cfg(target_os = "macos")]
+        library::mac::dock(ui.get_dock());
         locale::set(ui.get_language_choice());
         Ok(())
     })
@@ -267,4 +307,55 @@ fn preserves_unbound_shortcuts_and_rejects_conflicts() {
     assert!(keys[1..].iter().all(Option::is_some));
     doc["bindings"]["ocr"] = "Alt+KeyL".into();
     assert!(configured(&doc, None, false).is_err());
+}
+
+pub fn directory() -> PathBuf {
+    DIR.with_borrow(Clone::clone)
+}
+pub fn retry(ui: &Library, reset: bool) -> Result<()> {
+    if reset {
+        let pick = ui.get_key_target();
+        let defaults = configured(
+            &serde_json::json!({"version":1,"bindings":{}}),
+            None,
+            std::env::var_os("KIRI_DEV_LIBRARY").is_some(),
+        )?;
+        let [a, b, c, d, e, f] = defaults
+            .map(|v| slint::SharedString::from(v.map(HotKey::into_string).unwrap_or_default()));
+        if pick == 0 || pick == 1 {
+            ui.set_shortcut(a);
+        }
+        if pick == 0 || pick == 2 {
+            ui.set_record_key(b);
+        }
+        if pick == 0 || pick == 3 {
+            ui.set_ocr_key(c);
+        }
+        if pick == 0 || pick == 4 {
+            ui.set_library_key(d);
+        }
+        if pick == 0 || pick == 5 {
+            ui.set_pause_key(e);
+        }
+        if pick == 0 || pick == 6 {
+            ui.set_stop_key(f);
+        }
+        ui.set_info("默认快捷键已填入，保存设置后生效".into());
+        return Ok(());
+    }
+    KEYS.with_borrow_mut(|slot| {
+        let keys = slot.as_mut().context("快捷键服务不可用")?;
+        let target = ui.get_key_target();
+        if (1..=6).contains(&target) {
+            let i = (target - 1) as usize;
+            ensure!(i < 4 || keys.recording, "暂停和停止键仅在录制期间注册");
+            let mut next = keys.registered;
+            next[i] = keys.bindings[i];
+            keys.replace(next)
+        } else {
+            keys.replace(keys.bindings)
+        }
+    })?;
+    ui.set_info("快捷键注册成功".into());
+    Ok(())
 }
