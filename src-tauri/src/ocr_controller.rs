@@ -19,7 +19,7 @@ use crate::core::ocr_provider::{
     PersistedOcrProviderSettings, SaveProfileMetadata, OCR_PROVIDER_SCHEMA_VERSION,
 };
 
-const CREDENTIAL_SERVICE: &str = "io.yuxino.kiri.ocr-provider";
+const CREDENTIAL_SERVICE: &str = "io.github.gao1010323691.kirislint.ocr-provider";
 const CREDENTIAL_JOURNAL_FILENAME: &str = "ocr-provider-credential-journal.json";
 const CREDENTIAL_JOURNAL_SCHEMA_VERSION: u32 = 1;
 const CREDENTIAL_WARNING: &str = "Some OCR credentials could not be read from system storage.";

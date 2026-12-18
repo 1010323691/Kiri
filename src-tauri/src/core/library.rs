@@ -231,10 +231,9 @@ impl AssetLibrary {
         })
     }
 
-    /// Mirrors `AssetLibrary.defaultRootURL()`: `~/Library/Application
-    /// Support/kiri` on macOS, `%APPDATA%/kiri` on Windows.
+    /// The fork never automatically opens the upstream installation’s library.
     pub fn default_root_url() -> Option<PathBuf> {
-        dirs::data_dir().map(|dir| dir.join("kiri"))
+        dirs::data_dir().map(|dir| dir.join("KiriSlint"))
     }
 
     /// Revalidates the on-disk library boundary after startup. Custom-library

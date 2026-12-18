@@ -566,9 +566,9 @@ impl AppState {
     pub fn new(app: &AppHandle) -> anyhow::Result<Self> {
         let config_dir = app.path().app_config_dir()?;
         let default_root = AssetLibrary::default_root_url()
-            .or_else(|| dirs::data_local_dir().map(|dir| dir.join("kiri")))
+            .or_else(|| dirs::data_local_dir().map(|dir| dir.join("KiriSlint")))
             .ok_or_else(|| anyhow::anyhow!("the default Kiri library path is unavailable"))?;
-        let library = LibraryContext::open(default_root, config_dir.clone())?;
+        let library = LibraryContext::resident(default_root, config_dir.clone())?;
         let recording_recovery = RecordingRecoveryStore::new(
             app.path().app_local_data_dir()?.join("Recording Recovery"),
         );
@@ -1023,6 +1023,15 @@ fn urlencode(value: &str) -> String {
     out
 }
 
+// A tray-first launch may hit a permission error before any renderer exists.
+static PENDING_RECOVERY: std::sync::Mutex<Option<ErrorDto>> = std::sync::Mutex::new(None);
+
+#[tauri::command]
+pub fn take_pending_recovery(window: tauri::WebviewWindow) -> Option<ErrorDto> {
+    if window.label() != "library" { return None; }
+    PENDING_RECOVERY.lock().unwrap().take()
+}
+
 pub fn emit_error(app: &AppHandle, message: String, recovery: Option<RecoveryAction>) {
     // Persist every error to a log file so repeated failures are recorded
     // even when the UI stops re-prompting (see dedupe below).
@@ -1049,13 +1058,12 @@ pub fn emit_error(app: &AppHandle, message: String, recovery: Option<RecoveryAct
         #[cfg(target_os = "linux")]
         RecoveryAction::AuthorizeScreenshot => "authorizeScreenshot",
     });
-    let _ = app.emit(
-        "error",
-        ErrorDto {
-            message,
-            recovery: recovery.map(String::from),
-        },
-    );
+    let error = ErrorDto {message, recovery: recovery.map(String::from)};
+    if error.recovery.is_some() && app.get_webview_window("library").is_none() {
+        *PENDING_RECOVERY.lock().unwrap() = Some(error.clone());
+        let _ = crate::show_library_window(app, "permission-recovery");
+    }
+    let _ = app.emit("error", error);
 }
 
 // ---------------------------------------------------------------------------
@@ -1075,7 +1083,7 @@ fn mark_error_seen(message: &str) -> bool {
 }
 
 /// Appends `[timestamp] message (recovery)` to the per-user error log at
-/// `~/Library/Logs/io.yuxino.kiri/errors.log` (or the equivalent platform
+/// `~/Library/Logs/io.github.gao1010323691.kirislint/errors.log` (or the equivalent platform
 /// log dir). Failures are never silently dropped: even deduped repeats are
 /// recorded here for later inspection.
 fn append_error_log(message: &str, recovery: Option<RecoveryAction>) {
@@ -1117,7 +1125,7 @@ fn append_error_log(message: &str, recovery: Option<RecoveryAction>) {
 pub(crate) fn log_dir() -> Option<std::path::PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        dirs::home_dir().map(|home| home.join("Library/Logs/io.yuxino.kiri"))
+        dirs::home_dir().map(|home| home.join("Library/Logs/io.github.gao1010323691.kirislint"))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1498,6 +1506,7 @@ mod tests {
                 capture_id,
                 initial_mode: super::CaptureMode::Screenshot,
                 display: CapturedDisplay {
+                    rgba: None,
                     png_data: vec![1].into(),
                     pixel_width: 1,
                     pixel_height: 1,

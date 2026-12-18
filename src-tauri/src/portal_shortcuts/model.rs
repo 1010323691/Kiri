@@ -1,7 +1,7 @@
 //! UI state contains only bindings confirmed by the current portal session.
 use serde::Serialize;
 
-pub const APP_ID: &str = "io.yuxino.kiri";
+pub const APP_ID: &str = "io.github.gao1010323691.kirislint";
 pub const ACTIONS: [(&str, &str, &str); 3] = [
     ("capture", "Capture", "kiri --capture"),
     (

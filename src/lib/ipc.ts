@@ -559,7 +559,11 @@ export function onGifConversionState(
 }
 
 export function onError(handler: (error: ErrorDto) => void): Promise<UnlistenFn> {
-  return listen<ErrorDto>("error", (event) => handler(event.payload));
+  return listen<ErrorDto>("error", (event) => handler(event.payload)).then((dispose) => {
+    void invoke<ErrorDto | null>("take_pending_recovery")
+      .then(error => { if (error) handler(error); }).catch(() => {});
+    return dispose;
+  });
 }
 
 export function onLibraryChanged(handler: () => void): Promise<UnlistenFn> {

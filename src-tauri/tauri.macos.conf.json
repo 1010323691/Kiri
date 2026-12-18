@@ -5,6 +5,7 @@
   },
   "bundle": {
     "externalBin": [
+      "target/native/kiri-slint-capture",
       "target/ocr-runtime/kiri-ocr",
       "target/ocr-runtime/kiri-ocr-engine"
     ]

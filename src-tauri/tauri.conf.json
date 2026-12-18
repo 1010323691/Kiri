@@ -1,8 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "kiri",
+  "productName": "Kiri Slint",
+  "mainBinaryName": "kiri-slint",
   "version": "1.7.1",
-  "identifier": "io.yuxino.kiri",
+  "identifier": "io.github.gao1010323691.kirislint",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -11,19 +12,7 @@
   },
   "app": {
     "macOSPrivateApi": true,
-    "windows": [
-      {
-        "label": "library",
-        "title": "kiri",
-        "width": 960,
-        "height": 640,
-        "minWidth": 820,
-        "minHeight": 540,
-        "center": true,
-        "resizable": true,
-        "visible": false
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost kiri: http://kiri.localhost; img-src 'self' data: blob: kiri: http://kiri.localhost; media-src 'self' blob: kiri: http://kiri.localhost; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       "devCsp": "default-src 'self' http://localhost:1420; connect-src ipc: http://ipc.localhost kiri: http://kiri.localhost http://localhost:1420 ws://localhost:1420; img-src 'self' data: blob: kiri: http://kiri.localhost http://localhost:1420; media-src 'self' blob: kiri: http://kiri.localhost; style-src 'self' 'unsafe-inline' http://localhost:1420; script-src 'self' 'unsafe-eval' http://localhost:1420; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -31,6 +20,7 @@
   },
   "bundle": {
     "active": true,
+    "externalBin": ["target/native/kiri-slint-capture"],
     "resources": {
       "target/ocr-runtime/models/PP-OCRv6_small_det.mnn": "ocr-runtime/PP-OCRv6_small_det.mnn",
       "target/ocr-runtime/models/PP-OCRv6_small_rec.mnn": "ocr-runtime/PP-OCRv6_small_rec.mnn",
@@ -38,7 +28,7 @@
       "ocr/LICENSE": "ocr-runtime/LICENSE",
       "ocr/NOTICE.txt": "ocr-runtime/NOTICE.txt"
     },
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
     "targets": "all",
     "category": "Utility",
     "shortDescription": "A fast, local-first capture workspace",
@@ -65,15 +55,5 @@
       }
     }
   },
-  "plugins": {
-    "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDMxQTIxQzZBODYwQzExRkYKUldUL0VReUdhaHlpTVhQWjNza1N4ajd3eXZTakNWUDdKSjBiUVhUU01aRitockpTMC9EZms4cjQK",
-      "endpoints": [
-        "https://github.com/yuxino/kiri/releases/latest/download/latest.json"
-      ],
-      "windows": {
-        "installMode": "passive"
-      }
-    }
-  }
+  "plugins": {}
 }

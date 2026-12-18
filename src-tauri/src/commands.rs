@@ -2115,7 +2115,7 @@ pub(crate) fn start_capture_with_mode(
             return Err("A recording session is active.".into());
         }
     }
-    {
+    if initial_mode != crate::state::CaptureMode::Screenshot || !crate::fast_capture::enabled() {
         let mut context = state.library.lock().unwrap();
         context.library().map_err(|error| error.to_string())?;
     }
@@ -2146,12 +2146,14 @@ pub(crate) fn start_capture_with_mode(
         .map(|(pid, name)| (Some(pid), name))
         .unwrap_or((None, None));
     let was_kiri_frontmost = pid == Some(std::process::id());
-    let hidden_windows = hide_library_windows(&app)?;
+    let (hidden_windows, _was_visible) = hide_library_windows(&app)?;
 
     // Windows acknowledges the hide and flushes DWM instead of guessing how
     // long the native hide animation will take.
     #[cfg(not(windows))]
-    std::thread::sleep(std::time::Duration::from_millis(120));
+    if _was_visible {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    }
 
     let display = match capture_backend::capture_active_display() {
         Ok(display) => display,
@@ -2189,6 +2191,7 @@ pub async fn start_capture(app: AppHandle) -> Result<CaptureContextDto, String> 
 
 #[cfg(target_os = "linux")]
 struct LinuxCapturePrep {
+    was_visible: bool,
     pid: Option<u32>,
     name: Option<String>,
     was_kiri_frontmost: bool,
@@ -2216,7 +2219,9 @@ pub(crate) fn start_linux_capture_from_shortcut(
         let app = app.clone();
         move || linux_capture_preflight(&app)
     })?;
-    std::thread::sleep(std::time::Duration::from_millis(120));
+    if prep.was_visible {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    }
     let display = match capture_backend::capture_active_display() {
         Ok(display) => display,
         Err(error) => {
@@ -2287,16 +2292,13 @@ fn linux_capture_preflight(app: &AppHandle) -> Result<LinuxCapturePrep, String> 
             return Err("A recording session is active.".into());
         }
     }
-    {
-        let mut context = state.library.lock().unwrap();
-        context.library().map_err(|error| error.to_string())?;
-    }
     let (pid, name) = platform::frontmost_application()
         .map(|(pid, name)| (Some(pid), name))
         .unwrap_or((None, None));
     let was_kiri_frontmost = pid == Some(std::process::id());
-    let hidden_windows = hide_library_windows(app)?;
+    let (hidden_windows, was_visible) = hide_library_windows(app)?;
     Ok(LinuxCapturePrep {
+        was_visible,
         pid,
         name,
         was_kiri_frontmost,
@@ -2319,12 +2321,12 @@ fn linux_capture_commit(
         return Err(error);
     }
     // A library move can finish while the portal permission dialog is open.
-    state
-        .library
-        .lock()
-        .unwrap()
-        .library()
-        .map_err(|error| error.to_string())?;
+    if initial_mode != crate::state::CaptureMode::Screenshot || !crate::fast_capture::enabled() {
+        if let Err(error) = state.library.lock().unwrap().library() {
+            restore_capture_origin(app, &prep.hidden_windows, prep.was_kiri_frontmost, prep.pid);
+            return Err(error.to_string());
+        }
+    }
     if state.capture.lock().unwrap().session.is_some() {
         restore_capture_origin(app, &prep.hidden_windows, prep.was_kiri_frontmost, prep.pid);
         return Err("Screen capture is already starting.".into());
@@ -2410,15 +2412,9 @@ fn finish_frozen_capture(
         source_application: name.clone(),
     };
 
-    let overlay_frame = display.screen_frame;
-    let overlay_scale = display.backing_scale;
-    log::info!("start_capture: publishing frozen image capture_id={capture_id}");
-    let capture_token = {
-        let store = app.state::<crate::protocol::ProtocolStore>();
-        crate::protocol::set_frozen_png(&store, capture_id, display.png_data.clone())
-    };
-    log::info!("start_capture: frozen image published capture_id={capture_id}");
-
+    let native = initial_mode == crate::state::CaptureMode::Screenshot
+        && display.rgba.is_some() && crate::fast_capture::enabled();
+    let worker_display = display.clone();
     let overlay_label = "overlay".to_string();
     log::info!("start_capture: publishing capture session capture_id={capture_id}");
     {
@@ -2432,49 +2428,31 @@ fn finish_frozen_capture(
             return_pid: pid,
             was_kiri_frontmost,
             hidden_windows,
-            overlay_labels: vec![overlay_label.clone()],
+            overlay_labels: vec![if native { "native".into() } else { overlay_label.clone() }],
             annotation: None,
         });
     }
     log::info!("start_capture: capture session published capture_id={capture_id}");
 
-    log::info!("start_capture: creating overlay window capture_id={capture_id}");
-    if let Err(error) = create_overlay_window(app, overlay_frame, overlay_scale, &capture_token) {
-        let failed_session = {
-            let state = app.state::<AppState>();
-            let mut capture = state.capture.lock().unwrap();
-            if capture
-                .session
-                .as_ref()
-                .is_some_and(|session| session.capture_id == capture_id)
-            {
-                capture.session.take()
-            } else {
-                None
-            }
-        };
-        if let Some(session) = failed_session {
-            teardown_cancelled_capture(app, session, false);
-        }
-        log::error!("start_capture: overlay window creation failed: {error}");
-        return Err(error.to_string());
+    if native {
+        let target = app.clone();
+        tauri::async_runtime::spawn_blocking(move || fast::run(target, capture_id, worker_display));
+    } else if let Err(error) = fast::web(app, capture_id, worker_display, None) {
+        fast::cancel(app, capture_id);
+        return Err(error);
     }
-    // Windows needs explicit activation so the overlay receives keyboard
-    // input. On macOS, activating Kiri here can leave another application's
-    // native full-screen Space. The AppKit transient policy orders the overlay
-    // above that Space without activation; clicking the overlay then gives it
-    // normal interaction focus without a Space switch.
-    #[cfg(windows)]
-    platform::activate_self();
-    log::info!("start_capture: overlay window ready ({overlay_label})");
-
     Ok(context)
 }
 
-fn hide_library_windows(app: &AppHandle) -> Result<Vec<String>, String> {
+#[path = "fast_session.rs"]
+mod fast;
+
+fn hide_library_windows(app: &AppHandle) -> Result<(Vec<String>, bool), String> {
+    let mut toast_visible = false;
     let mut hidden = Vec::new();
     for (label, window) in app.webview_windows() {
         let is_toast = label == "toast";
+        if is_toast { toast_visible = window.is_visible().unwrap_or(true); }
         if label.starts_with("library") && window.is_visible().unwrap_or(false) {
             hidden.push(label);
         } else if !is_toast {
@@ -2496,7 +2474,8 @@ fn hide_library_windows(app: &AppHandle) -> Result<Vec<String>, String> {
             let _ = window.emit("toast-dismiss", ());
         }
     }
-    Ok(hidden)
+    let was_visible = toast_visible || !hidden.is_empty();
+    Ok((hidden, was_visible))
 }
 
 pub(crate) fn restore_capture_origin(
@@ -6314,7 +6293,7 @@ pub fn platform_capabilities() -> PlatformCapabilitiesDto {
         video_effects_editing: cfg!(any(windows, target_os = "macos")),
         video_annotations_editing: cfg!(any(windows, target_os = "macos")),
         video_export_presets: cfg!(any(windows, target_os = "macos", target_os = "linux")),
-        manual_updates: cfg!(target_os = "linux"),
+        manual_updates: true,
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         recording: true,
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -6861,6 +6840,7 @@ mod command_security_tests {
             capture_id: uuid::Uuid::new_v4(),
             initial_mode: crate::state::CaptureMode::Screenshot,
             display: crate::capture::CapturedDisplay {
+                rgba: None,
                 png_data: png.into_inner().into(), pixel_width: 8, pixel_height: 6,
                 screen_frame: Rect::new(0.0, 0.0, 4.0, 3.0), window_rects: Vec::new(),
                 display_id: 1, display_identity: None, backing_scale: 2.0,
@@ -7025,6 +7005,7 @@ mod command_security_tests {
             .write_to(&mut png, image::ImageFormat::Png)
             .unwrap();
         let display = crate::capture::CapturedDisplay {
+            rgba: None,
             png_data: png.into_inner().into(),
             pixel_width: 8,
             pixel_height: 6,

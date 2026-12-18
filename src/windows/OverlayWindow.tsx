@@ -244,6 +244,17 @@ export function OverlayWindow() {
         modeRef.current = initialMode;
         setMode(initialMode);
         setContext(ctx);
+        const region = new URLSearchParams(window.location.search).get("region");
+        if (region && initialMode === "screenshot") {
+          const [x, y, width, height] = region.split(",").map(Number);
+          if (x >= 0 && y >= 0 && width > 0 && height > 0 &&
+              x + width <= ctx.displayWidth + 0.01 && y + height <= ctx.displayHeight + 0.01) {
+            selectionRef.current = { x, y, width, height };
+            setSelection(selectionRef.current);
+            phaseRef.current = "selecting";
+            setPhase("selecting");
+          }
+        }
       })
       .catch((error) => {
         void invoke("log_frontend_error", {

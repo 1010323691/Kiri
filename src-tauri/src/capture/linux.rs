@@ -30,7 +30,6 @@ use super::x11_geometry::{
     logical_offset, logical_origin, monitor_at_point, monitor_for_output, PhysicalMonitorBounds,
 };
 use super::{CapturedDisplay, DisplayIdentity, PlatformRecorder, VideoFrameSender};
-use image::ImageEncoder;
 
 /// Hard upper bound on how long a single portal round-trip may take.
 const PORTAL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -143,18 +142,6 @@ fn capture_x11_display() -> Result<CapturedDisplay> {
     }
     let scale = f64::from(monitor.scale_factor().unwrap_or(1.0)).max(1.0);
     let (x, y) = (bounds.x, bounds.y);
-    let mut png = Vec::new();
-    image::codecs::png::PngEncoder::new_with_quality(
-        &mut png,
-        image::codecs::png::CompressionType::Fast,
-        image::codecs::png::FilterType::Adaptive,
-    )
-    .write_image(
-        image.as_raw(),
-        width,
-        height,
-        image::ExtendedColorType::Rgba8,
-    )?;
     let frame = Rect::new(
         logical_origin(x, scale),
         logical_origin(y, scale),
@@ -180,7 +167,8 @@ fn capture_x11_display() -> Result<CapturedDisplay> {
         })
         .collect();
     Ok(CapturedDisplay {
-        png_data: png.into(),
+        rgba: Some(Arc::new(image)),
+        png_data: Default::default(),
         pixel_width: i64::from(width),
         pixel_height: i64::from(height),
         screen_frame: frame,
@@ -265,6 +253,7 @@ fn capture_active_display_inner() -> Result<CapturedDisplay> {
     );
 
     Ok(CapturedDisplay {
+        rgba: Some(Arc::new(image.into_rgba8())),
         png_data: Arc::<[u8]>::from(png_bytes.into_boxed_slice()),
         pixel_width,
         pixel_height,

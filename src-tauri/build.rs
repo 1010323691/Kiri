@@ -52,6 +52,26 @@ fn main() {
         compile_kiri_ocr_wrapper(&target);
     }
 
+    for source in ["src", "transport", "Cargo.toml", "Cargo.lock"] {
+        println!("cargo:rerun-if-changed=../native-capture/{source}");
+    }
+    let release = std::env::var("PROFILE").unwrap() == "release";
+    let mut build = std::process::Command::new(std::env::var_os("CARGO").unwrap());
+    build.current_dir("../native-capture").args(["build", "--locked"])
+        .env_remove("CARGO_ENCODED_RUSTFLAGS").env_remove("CARGO_TARGET_DIR");
+    let mut artifacts = std::path::PathBuf::from("../native-capture/target");
+    if target != std::env::var("HOST").unwrap() {
+        build.args(["--target", &target]);
+        artifacts.push(&target);
+    }
+    if release { build.arg("--release"); }
+    assert!(build.status().expect("build Slint helper").success());
+    let suffix = if target.contains("windows") { ".exe" } else { "" };
+    artifacts.push(if release { "release" } else { "debug" });
+    let name = "kiri-slint-capture";
+    std::fs::create_dir_all("target/native").unwrap();
+    std::fs::copy(artifacts.join(format!("{name}{suffix}")),
+        format!("target/native/{name}-{target}{suffix}")).expect("stage Slint helper");
     tauri_build::build()
 }
 

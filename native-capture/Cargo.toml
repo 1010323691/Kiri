@@ -1,0 +1,13 @@
+[package]
+name = "kiri-slint-capture"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+[dependencies]
+kiri-frame = { path = "transport" }
+serde_json = "1"
+slint = {version="=1.19.1",default-features=false,features=["std","compat-1-2","backend-winit","unstable-winit-030","renderer-femtovg-wgpu","renderer-software"]}
+[profile.dev]
+debug=0

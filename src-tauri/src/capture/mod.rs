@@ -121,10 +121,9 @@ pub(crate) fn unique_display_identity_index(
 /// A frozen display capture plus the geometry the overlay needs.
 #[derive(Debug, Clone)]
 pub struct CapturedDisplay {
-    /// PNG bytes at Retina resolution (top-left oriented).
-    /// Shared with the custom protocol and OCR preparation so the full frozen
-    /// image has one backing allocation for the lifetime of a capture.
+    /// Empty on the native path. Filled before publishing the WebView protocol.
     pub png_data: Arc<[u8]>,
+    pub rgba: Option<Arc<image::RgbaImage>>,
     /// Pixel dimensions of the captured image.
     pub pixel_width: i64,
     pub pixel_height: i64,

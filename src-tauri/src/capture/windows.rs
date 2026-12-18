@@ -187,14 +187,6 @@ fn capture_active_display_inner(
         metadata_started.elapsed().as_millis()
     );
 
-    let png_started = Instant::now();
-    let png_bytes = encode_frozen_capture_png(&image)?;
-    log::info!(
-        "Windows frozen capture: PNG encoded in {} ms ({} bytes)",
-        png_started.elapsed().as_millis(),
-        png_bytes.len()
-    );
-
     // Enumerate visible windows of other processes, clipped to the monitor,
     // in display-local top-left points. EnumWindows already returns them in
     // front-to-back order, which is also the overlay's hit-test order.
@@ -214,7 +206,8 @@ fn capture_active_display_inner(
         display_index_started.elapsed().as_millis()
     );
     let captured = CapturedDisplay {
-        png_data: png_bytes.into(),
+        rgba: Some(std::sync::Arc::new(image)),
+        png_data: Default::default(),
         pixel_width: width,
         pixel_height: height,
         screen_frame: logical_monitor_frame(

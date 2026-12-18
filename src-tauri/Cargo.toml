@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 cc = "1"
 
 [dependencies]
+kiri-frame = { path = "../native-capture/transport" }
 tauri = { version = "2.11", features = [
     "macos-private-api",
     "tray-icon",

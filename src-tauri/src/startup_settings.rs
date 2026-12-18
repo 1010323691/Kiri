@@ -164,7 +164,7 @@ mod native {
     const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
     const APPROVED: PCWSTR =
         w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
-    const VALUE: PCWSTR = w!("io.yuxino.kiri");
+    const VALUE: PCWSTR = w!("io.github.gao1010323691.kirislint");
 
     fn read(subkey: PCWSTR, expected: REG_VALUE_TYPE) -> Result<Option<Vec<u8>>, String> {
         let mut kind = REG_VALUE_TYPE::default();
@@ -306,7 +306,7 @@ mod linux_entry {
         path::{Path, PathBuf},
     };
 
-    const FILE_NAME: &str = "io.yuxino.kiri.desktop";
+    const FILE_NAME: &str = "io.github.gao1010323691.kirislint.desktop";
     const OWNER: &str = "X-Kiri-Autostart";
     const MAX_ENTRY_SIZE: u64 = 65536;
 

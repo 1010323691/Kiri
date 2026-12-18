@@ -25,34 +25,19 @@ test("downloads and installs remain separate signed user actions", () => {
   assert.doesNotMatch(settings, /downloadAndInstall/);
   assert.doesNotMatch(ipc, /check_for_updates|checkForUpdates/);
   assert.doesNotMatch(rust, /api\.github\.com|check_for_updates/);
-  assert.match(rust, /github\.com\/yuxino\/kiri\/releases\/latest/);
-  assert.match(lib, /tauri_plugin_updater::Builder::new\(\)\.build\(\)/);
+  assert.match(rust, /github\.com\/1010323691\/Kiri\/releases\/latest/);
+  assert.doesNotMatch(lib, /tauri_plugin_updater::Builder::new\(\)\.build\(\)/);
   assert.match(lib, /tauri_plugin_process::init\(\)/);
 });
 
-test("updater configuration is fixed, HTTPS-only, and least-privileged", () => {
+test("the fork cannot fetch or install upstream updates", () => {
   const config = JSON.parse(read("src-tauri/tauri.conf.json"));
-  const defaultCapability = JSON.parse(read("src-tauri/capabilities/default.json"));
-  const capability = JSON.parse(read("src-tauri/capabilities/updater.json"));
-  const packageJson = JSON.parse(read("package.json"));
-  const decodedPublicKey = Buffer.from(config.plugins.updater.pubkey, "base64").toString("utf8");
-
-  assert.equal(config.bundle.createUpdaterArtifacts, true);
-  assert.equal(config.plugins.updater.windows.installMode, "passive");
-  assert.deepEqual(config.plugins.updater.endpoints, [
-    "https://github.com/yuxino/kiri/releases/latest/download/latest.json",
-  ]);
-  assert.match(decodedPublicKey, /^untrusted comment: minisign public key:/);
-  assert.equal(decodedPublicKey.includes("PRIVATE KEY"), false);
-  assert.deepEqual(defaultCapability.permissions.filter((permission) => /^(?:updater|process):/.test(permission)), []);
-  assert.deepEqual(capability.windows, ["library"]);
-  assert.deepEqual(
-    capability.permissions.filter((permission) => permission.startsWith("updater:")),
-    ["updater:allow-check"],
-  );
-  assert.equal(capability.permissions.includes("process:allow-restart"), true);
-  assert.equal(packageJson.dependencies["@tauri-apps/plugin-updater"], "^2.11.0");
-  assert.equal(packageJson.dependencies["@tauri-apps/plugin-process"], "^2.3.1");
+  assert.equal(config.bundle.createUpdaterArtifacts, false);
+  assert.equal(config.plugins.updater, undefined);
+  assert.match(read("src-tauri/src/commands.rs"), /manual_updates: true/);
+  assert.doesNotMatch(read("src-tauri/src/lib.rs"), /updates::(?:download|install)_app_update/);
+  assert.doesNotMatch(read("src-tauri/src/updates.rs"), /github.com\/yuxino/i);
+  assert.ok(!read("src-tauri/capabilities/updater.json").includes("updater:allow-check"));
 });
 
 test("CI signs updater artifacts without exposing a private key", () => {
