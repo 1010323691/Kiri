@@ -368,7 +368,7 @@ fn capture_portal_png() -> Result<Vec<u8>> {
     // ashpd caches its DBus connection globally. Its socket reader must remain
     // alive between screenshots and ScreenCast sessions, so both use Tauri's
     // process-lifetime runtime from their dedicated blocking worker threads.
-    let uri = tauri::async_runtime::block_on(request_portal_screenshot())?;
+    let uri = portal_runtime()?.block_on(request_portal_screenshot())?;
 
     let path = portal_uri_to_path(&uri)?;
     let file = std::fs::File::open(&path).map_err(|error| {
@@ -888,7 +888,7 @@ fn run_screencast_session(
     stop_flag: Arc<AtomicBool>,
 ) -> Result<()> {
     // Share the same long-lived ashpd executor as the Screenshot portal.
-    tauri::async_runtime::block_on(crate::linux_media::run_pipewire_region_capture(
+    portal_runtime()?.block_on(crate::linux_media::run_pipewire_region_capture(
         display,
         region,
         backing_scale,
@@ -1112,4 +1112,9 @@ pub(crate) fn start_scroll_source(
         done,
         worker: Some(worker),
     }))
+}
+
+// Portal calls run on capture workers, independent of any GUI host runtime.
+fn portal_runtime() -> anyhow::Result<tokio::runtime::Runtime> {
+    Ok(tokio::runtime::Builder::new_current_thread().enable_all().build()?)
 }

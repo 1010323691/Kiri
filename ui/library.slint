@@ -139,7 +139,7 @@ export component Library inherits Window {
             Text {text:"素材库位置";color:#34496a;}
             Text {text:root.location;overflow:elide;color:#55708f;}
             HorizontalLayout {spacing:8px;alignment:start;
-                if root.can-video:Tool {label:"恢复待入库录屏";pressed=>{root.action("recover");}}
+                Tool {label:"恢复待入库录屏";pressed=>{root.action("recover");}}
                 Tool {label:"迁移到文件夹";pressed=>{root.action("migrate");}}
                 Tool {label:"保存设置";active:true;pressed=>{root.action("apply");}}
             }

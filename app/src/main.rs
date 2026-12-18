@@ -9,8 +9,6 @@ mod photo;
 mod pin;
 #[path = "../../render/mod.rs"]
 mod render;
-#[cfg(target_os = "macos")]
-#[path = "../../platform/macos/session.rs"]
 mod session;
 mod settings;
 mod work;
@@ -111,6 +109,17 @@ fn receive(ui: &Overlay, reply: Reply) {
             let size = image.size();
             let bounds = (size.width as i32, size.height as i32);
             let (pixels, _read): (_, Option<Ticket>) = match &frame {
+                #[cfg(not(target_os = "macos"))]
+                Frozen::Display(p, screen) => {
+                    if let Some(id) = &screen.display_identity {
+                        ui.window().set_position(slint::PhysicalPosition::new(
+                            id.physical_x,
+                            id.physical_y,
+                        ));
+                    }
+                    (Some(p.clone()), None)
+                }
+                #[cfg(target_os = "macos")]
                 Frozen::Cpu(p) => (Some(p.clone()), None),
                 #[cfg(target_os = "macos")]
                 Frozen::Metal(_) => (None, Some(id)),
@@ -158,7 +167,7 @@ fn receive(ui: &Overlay, reply: Reply) {
                 }
                 #[cfg(not(target_os = "macos"))]
                 w.set_fullscreen(Some(
-                    slint::winit_030::winit::window::Fullscreen::Borderless(w.primary_monitor()),
+                    slint::winit_030::winit::window::Fullscreen::Borderless(w.current_monitor()),
                 ));
                 w.focus_window();
                 w.request_redraw();
@@ -506,14 +515,19 @@ fn action(ui: &Overlay, key: &str) {
         close(ui);
         return;
     }
-    #[cfg(target_os = "macos")]
     if matches!(key, "record" | "scroll") {
         let Some((rect, bounds)) = desktop(|d| {
             let a = d.active.as_ref()?;
             if a.scan.is_some() || !a.marks.is_empty() {
                 return None;
             }
-            Some((a.selection.rect()?, a.bounds))
+            #[cfg(target_os = "macos")]
+            let target = a.bounds;
+            #[cfg(not(target_os = "macos"))]
+            let target = match &a.frame {
+                Frozen::Display(_, s) => s.clone(),
+            };
+            Some((a.selection.rect()?, target))
         }) else {
             ui.set_status("请先撤销标注再开始".into());
             return;
@@ -616,7 +630,6 @@ fn bind(ui: &Overlay) {
     #[cfg(target_os = "macos")]
     let weak = ui.as_weak();
     ui.on_start(move || {
-        #[cfg(target_os = "macos")]
         if session::active() {
             return;
         }
@@ -800,7 +813,6 @@ pub fn initialize(root: std::path::PathBuf) -> anyhow::Result<Overlay> {
         })
         .select()?;
     let ui = Overlay::new()?;
-    #[cfg(target_os = "macos")]
     {
         ui.set_sessions(true);
         session::configure(settings::config(&root));

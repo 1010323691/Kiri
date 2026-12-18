@@ -283,42 +283,44 @@ fn decode(path: &Path) -> Result<image::DynamicImage> {
     Ok(image::open(path)?)
 }
 pub fn import_one(lib: &mut AssetLibrary, path: &Path) -> Result<CaptureAsset> {
-    let ext = path
+    use kiri_desktop::media_import::{display_title, prepare};
+    if path
         .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let (kind, w, h, dur) = match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" => {
-            let img = decode(path)?;
-            (
-                if ext == "gif" {
-                    CaptureKind::Gif
-                } else {
-                    CaptureKind::Image
-                },
-                img.width() as i64,
-                img.height() as i64,
-                None,
-            )
-        }
-        #[cfg(target_os = "macos")]
-        "mov" | "mp4" => {
-            let (w, h, d) = kiri_desktop::macos_media::probe_media(path)?;
-            ensure!(w > 0 && h > 0, "视频轨道不可用");
-            (CaptureKind::Video, w, h, d)
-        }
-        _ => bail!("不支持此格式"),
-    };
+        .is_some_and(|v| v.eq_ignore_ascii_case("gif"))
+    {
+        ensure!(
+            path.metadata()?.len() <= 32 * 1024 * 1024,
+            "GIF 超出导入上限"
+        );
+        let img = decode(path)?;
+        ensure!(
+            image::ImageReader::open(path)?
+                .with_guessed_format()?
+                .format()
+                == Some(image::ImageFormat::Gif),
+            "GIF 格式错误"
+        );
+        return Ok(lib.import_file_with_title(
+            path,
+            CaptureKind::Gif,
+            "gif",
+            img.width().into(),
+            img.height().into(),
+            None,
+            None,
+            display_title(path),
+        )?);
+    }
+    let media = prepare(path)?;
     Ok(lib.import_file_with_title(
-        path,
-        kind,
-        &ext,
-        w,
-        h,
-        dur,
+        &media.file,
+        media.kind,
+        media.extension,
+        media.width,
+        media.height,
+        media.duration,
         None,
-        path.file_stem().and_then(|s| s.to_str()).map(str::to_owned),
+        display_title(path),
     )?)
 }
 fn import(files: Vec<PathBuf>) {
@@ -345,7 +347,6 @@ fn action(ui: &Library, key: &str) -> Result<()> {
             photo::open(Uuid::parse_str(&ui.get_uid())?);
             return Ok(());
         }
-        #[cfg(target_os = "macos")]
         "recover" => {
             session::recover()?;
             return Ok(());

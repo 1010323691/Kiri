@@ -5,6 +5,9 @@ version = "0.1.0"
 publish = false
 
 [dependencies]
+moxcms="0.8.1"
+log="0.4"
+thiserror="2"
 tempfile = "3"
 uuid = {version="1", features=["v4"]}
 dirs="6"
@@ -51,3 +54,31 @@ required-features = ["probe"]
 [[example]]
 name = "library_check"
 required-features = ["probe"]
+
+[target.'cfg(any(windows,target_os="linux"))'.dependencies]
+url="2"
+
+[target.'cfg(windows)'.dependencies]
+windows-capture="2.0"
+windows-future="0.3.2"
+cpal="0.18"
+windows={version="0.62",features=[
+ "Graphics_Capture","Security_Authorization_AppCapabilityAccess","Win32_Foundation",
+ "Win32_Graphics_Gdi","Win32_Graphics_Dwm","Win32_Media_MediaFoundation",
+ "Win32_UI_WindowsAndMessaging","Win32_System_Threading","Win32_System_Com",
+ "Win32_System_Com_StructuredStorage","Win32_Storage_FileSystem","Win32_System_Ole",
+ "Media_Transcoding","Foundation_Collections","Media_Editing","Media_Effects",
+ "Media_MediaProperties","Storage_FileProperties","Win32_System_WinRT",
+ "Storage_Streams","Graphics_Imaging","Foundation"
+]}
+
+[target.'cfg(target_os="linux")'.dependencies]
+glib="0.20"
+gstreamer="0.23"
+gstreamer-app="0.23"
+gstreamer-video="0.23"
+gstreamer-pbutils="0.23"
+libpulse-binding="2.30"
+ashpd={version="0.11",default-features=false,features=["tokio","wayland"]}
+tokio={version="1",features=["macros","time","rt-multi-thread","net"]}
+x11rb={version="0.13",features=["randr"]}

@@ -9,7 +9,10 @@ use std::sync::{
 pub enum Frozen {
     #[cfg(target_os = "macos")]
     Metal(wgpu::Texture),
+    #[cfg(target_os = "macos")]
     Cpu(Arc<RgbaImage>),
+    #[cfg(not(target_os = "macos"))]
+    Display(Arc<RgbaImage>, Box<kiri_desktop::capture::CapturedDisplay>),
 }
 impl Frozen {
     fn capture(_device: &wgpu::Device) -> anyhow::Result<Self> {
@@ -17,12 +20,25 @@ impl Frozen {
         if let Some(texture) = macos::capture(_device) {
             return Ok(Self::Metal(texture));
         }
-        eprintln!("CPU capture fallback, excluded from GPU acceptance");
-        let screen = xcap::Monitor::all()?
-            .into_iter()
-            .find(|s| s.is_primary().unwrap_or(false))
-            .ok_or_else(|| anyhow::anyhow!("No primary display"))?;
-        Ok(Self::Cpu(Arc::new(screen.capture_image()?)))
+        #[cfg(target_os = "macos")]
+        {
+            eprintln!("CPU capture fallback, excluded from GPU acceptance");
+            let screen = xcap::Monitor::all()?
+                .into_iter()
+                .find(|s| s.is_primary().unwrap_or(false))
+                .ok_or_else(|| anyhow::anyhow!("No primary display"))?;
+            Ok(Self::Cpu(Arc::new(screen.capture_image()?)))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let mut screen = kiri_desktop::capture::current::capture_active_display()?;
+            let data = screen
+                .rgba
+                .take()
+                .ok_or_else(|| anyhow::anyhow!("Missing frozen display pixels"))?;
+            screen.png_data = Default::default();
+            Ok(Self::Display(data, Box::new(screen)))
+        }
     }
     pub fn view(&self) -> slint::Image {
         match self {
@@ -30,6 +46,15 @@ impl Frozen {
             Self::Metal(t) => {
                 slint::Image::try_from(t.clone()).expect("validated Metal RGBA8 texture")
             }
+            #[cfg(not(target_os = "macos"))]
+            Self::Display(data, _) => {
+                slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+                    data.as_raw(),
+                    data.width(),
+                    data.height(),
+                ))
+            }
+            #[cfg(target_os = "macos")]
             Self::Cpu(data) => {
                 slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
                     data.as_raw(),
