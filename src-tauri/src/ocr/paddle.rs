@@ -394,6 +394,37 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn cancellation_reaps_running_helper() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let temp = tempfile::tempdir().unwrap();
+        for name in MODEL_FILES {
+            std::fs::write(temp.path().join(name), b"fixture").unwrap();
+        }
+        let executable = temp.path().join("test-engine");
+        let marker = temp.path().join("started");
+        std::fs::write(
+            &executable,
+            b"#!/bin/sh\necho $$ > \"$(dirname \"$0\")/started\"\nexec sleep 10\n",
+        ).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cancel = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let task = scope.spawn(|| run_cancellable(&executable, temp.path(), b"image", &cancel));
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !marker.is_file() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            cancel.store(true, Ordering::Release);
+            assert_eq!(task.join().unwrap().unwrap_err().to_string(), "OCR cancelled");
+            let pid = std::fs::read_to_string(&marker).unwrap();
+            let status = Command::new("ps").args(["-p", pid.trim(), "-o", "pid="]).output().unwrap();
+            assert!(status.stdout.is_empty());
+        });
+    }
+
     #[test]
     fn any_missing_model_is_rejected_before_invoking_the_helper() {
         let temp = tempfile::tempdir().unwrap();

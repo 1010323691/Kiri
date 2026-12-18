@@ -97,7 +97,12 @@ mod tests {
         let out = Export::crop(
             &frame,
             PxRect::new(12, 12, 64, 64),
-            &[Mark::Box(PxRect::new(24, 24, 16, 16))],
+            &[
+                Mark::Box(PxRect::new(24, 24, 16, 16)),
+                Mark::Line((20, 40), (60, 40)),
+                Mark::Arrow((62, 65), (20, 55)),
+                Mark::Ink(vec![(17, 17), (20, 21), (45, 43)]),
+            ],
             2.,
         )
         .unwrap();
@@ -105,6 +110,23 @@ mod tests {
         assert_eq!(out.source.get_pixel(12, 12).0, [255; 4]);
         out.save(&mut lib).unwrap();
         drop(lib);
-        AssetLibrary::open_existing(dir.path().to_owned()).unwrap();
+        let reopened = AssetLibrary::open_existing(dir.path().to_owned()).unwrap();
+        let assets = reopened.all_assets(false);
+        assert_eq!(assets.len(), 1);
+        let asset = &assets[0];
+        let snapshot = reopened.load_editor_snapshot(&asset.id).unwrap();
+        let document: AnnotationDocument =
+            serde_json::from_value(snapshot.document.unwrap()).unwrap();
+        assert_eq!(document, out.document);
+        assert_eq!(
+            image::load_from_memory(&snapshot.source)
+                .unwrap()
+                .to_rgba8(),
+            out.source
+        );
+        assert_eq!(
+            image::open(reopened.asset_url(asset)).unwrap().to_rgba8(),
+            out.rendered
+        );
     }
 }

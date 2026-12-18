@@ -31,5 +31,6 @@ fn main() {
             .flag("-fobjc-arc")
             .compile("present_probe");
         println!("cargo:rustc-link-lib=framework=QuartzCore");
+        println!("cargo:rustc-link-lib=framework=IOKit");
     }
 }

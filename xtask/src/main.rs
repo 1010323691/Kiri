@@ -1,5 +1,6 @@
 mod bundle;
 mod prepare;
+mod trace;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -184,6 +185,7 @@ fn main() -> Result<()> {
                 "tests failed"
             );
         }
+        Some("trace") => trace::report(&args.next().context("trace FILE_PREFIX")?)?,
         Some("mac-bundle") => bundle::build(false)?,
         Some("mac-probe") => bundle::build(true)?,
         Some("gate" | "release-gate") => {

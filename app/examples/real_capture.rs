@@ -13,6 +13,8 @@ fn main() -> anyhow::Result<()> {
     use std::time::{Duration, Instant};
     unsafe extern "C" {
         fn install_probe();
+        fn probe_system();
+        fn probe_overloaded() -> bool;
         fn probe_rss() -> u64;
         fn probe_clock() -> f64;
         fn CGPreflightScreenCaptureAccess() -> bool;
@@ -31,6 +33,7 @@ fn main() -> anyhow::Result<()> {
     );
     unsafe {
         install_probe();
+        probe_system();
     }
     let temp = tempfile::tempdir()?;
     let ui = desktop::initialize(temp.path().to_owned())?;
@@ -51,17 +54,22 @@ fn main() -> anyhow::Result<()> {
         slint::TimerMode::Repeated,
         Duration::from_millis(1),
         move || {
+            if unsafe { probe_overloaded() } {
+                eprintln!("aborted for system load");
+                let _ = slint::quit_event_loop();
+                return;
+            }
             let ui = weak.unwrap();
             let elapsed = when.elapsed().as_secs_f32();
             match step {
-                0 if elapsed >= 0.25 => {
+                0 if elapsed >= (if cycle == 0 { 4.1 } else { 0.25 }) => {
                     eprintln!("idle,{cycle},{}", unsafe { probe_rss() });
                     eprintln!("start,{cycle},{:.9}", clock());
                     ui.invoke_start();
                     when = Instant::now();
                     step = 1;
                 }
-                1 if ui.window().is_visible() => {
+                1 if ui.window().is_visible() && ui.get_frame().size().width > 1 => {
                     eprintln!("shown,{cycle},{:.9},{:?}", clock(), ui.window().size());
                     when = Instant::now();
                     step = 2;
@@ -133,7 +141,7 @@ fn main() -> anyhow::Result<()> {
                     cycle += 1;
                     step = if cycle == cycles { 5 } else { 0 };
                 }
-                5 if elapsed > 0.25 => {
+                5 if elapsed > 2.2 => {
                     slint::quit_event_loop().unwrap();
                 }
                 _ => {}

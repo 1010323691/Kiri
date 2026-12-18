@@ -1,0 +1,47 @@
+# Native capture checks
+
+The inventory in `baseline.tsv` names the 13 legacy windows, 135 command declarations including conditional variants, and 27 Rust modules using Tauri at `e1157c0`. A row records scope, not parity.
+
+Run from the repository root. The workspace has no Tauri dependency. The old host and the new binaries currently share the same Rust sources for data formats, selection, OCR and QR.
+
+```sh
+cargo xtask test
+cargo check --locked -p kiri-desktop --target x86_64-pc-windows-msvc
+cargo xtask prepare aarch64-apple-darwin --offline
+cargo run --locked --release --example roundtrip --features probe
+```
+
+The Metal roundtrip uses a generated image and a disposable library. It never requests capture access. Test the signed OCR engine independently with the bundled fixture by setting `KIRI_TEST_PADDLE_OCR_BIN` and `KIRI_TEST_PADDLE_OCR_MODELS` to absolute paths in the verified runtime and running `cargo test --release -p kiri-core packaged_helper_reads_a_real_fixture -- --ignored`.
+
+## Local display diagnostics
+
+The `mac-bundle` development app needs a new directory path in `KIRI_DEV_LIBRARY`. Its development shortcut is Control + Option + K. Use the stable local certificate fingerprint in `KIRI_SIGNING_IDENTITY`. Do not distribute the diagnostic bundle or replace the installed app.
+
+`cargo xtask mac-probe` produces a separate signed timing harness. Install via `scripts/install-app.sh` with the printed absolute path as `KIRI_BUILD_APP` and an isolated absolute `KIRI_INSTALL_PATH`. Run the installed diagnostic executable with `--timings` on a dedicated interactive desktop. It temporarily covers the primary display and uses real screen capture. Esc ends the run. It records timestamps and selection geometry signatures only. Direct stdout to `RUN.csv` and stderr to `RUN.log`.
+
+- `--timings` runs a short smoke test.
+- `--timings --drag` runs three 30.25 second drag trials. It generates pointer updates internally using a bounded queue and the application input callback.
+- `--timings --warm` runs 101 capture cycles. Each idle sample is taken before the next trigger. Sample zero is the initial baseline.
+- `cargo xtask trace RUN` reads the two files. It discards zero presentation times and consecutive duplicate selection states. FPS uses the entire drag interval. The toolbar timestamp uses the first presented frame marked selected. A physical click and Esc disappearance require separate verification.
+
+## Acceptance
+
+`cargo xtask gate` checks macOS development evidence. `cargo xtask release-gate` also requires Windows and both Linux display protocols. The default directory is `target/evidence`. Store a JSON report and the matching raw trace for each platform, named e.g. `macos.json` and `macos.trace`. The input structure and required checks are defined in `xtask/src/main.rs`. Evidence must match HEAD and must be reviewed alongside the raw trace. Synthetic tests, remote builds and abbreviated timing reports are never promoted automatically.
+
+Each new Mac timing log includes one low-priority sample per second, plus idle time before and after the run. The comma-separated `system` fields are monotonic seconds, whole-host CPU %, process CPU % relative to one logical core, whole-device GPU %, process RSS bytes, kernel VM pressure level, swap bytes in use, cumulative pages swapped out, and NSProcessInfo thermal state. Pressure 1 is normal. Thermal 0 is nominal. GPU -1 means unavailable. High device utilization alone cannot be attributed to Kiri. A process RSS drop does not establish driver texture reclamation.
+
+The timing probe stops on critical VM pressure, serious or critical thermal state, or five consecutive whole-host CPU samples of at least 95%. These are diagnostic guardrails only. No system polling is compiled into the default app.
+
+## Mac measurements on 2dcd3f7
+
+The signed arm64 diagnostic ran on Apple M6, macOS 27.2.1, external 3840 × 2160 at 120 Hz. Measurements use the app's start callback, Metal presentation timestamps, and a changing selection signature. They exclude keyboard delivery, toolbar hit testing and visible Esc withdrawal.
+
+| Trial | Duration | Unique frames | FPS | Interval P95 | Intervals over 33 ms |
+|---|---:|---:|---:|---:|---:|
+| 1 | 30.255 s | 3626 | 119.850 | 8.334 ms | 0 |
+| 2 | 30.251 s | 3628 | 119.931 | 8.334 ms | 0 |
+| 3 | 30.250 s | 3628 | 119.933 | 8.334 ms | 0 |
+
+The 100 warm cycles had P95 112.690 ms to the first presented frame, exceeding 100 ms. Toolbar presentation P95 was 31.806 ms. Idle RSS median increased by 0.195 MiB during the selection and dismissal workload. This does not certify the mixed 4K/5K workload. The macOS gate remains closed.
+
+A later experiment mapping a hidden placeholder before capture missed the stationary frame in 16 of 100 trials. That experiment was reverted. Its 88 load samples showed 41.67% maximum host CPU, 14.59% maximum process CPU relative to one core, 68% maximum device GPU, normal pressure, nominal thermal state and no new swapouts. These load samples belong to the rejected experiment only.
