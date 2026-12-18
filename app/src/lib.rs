@@ -61,3 +61,6 @@ pub fn with_preview_layers<T>(
     let descriptors = native_descriptors(&pixels);
     Ok(open(descriptors.as_ptr().cast(), descriptors.len(), &order))
 }
+
+#[path = "../../src-tauri/src/remote_ocr.rs"]
+pub mod remote_ocr;

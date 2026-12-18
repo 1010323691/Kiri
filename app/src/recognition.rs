@@ -67,6 +67,8 @@ impl Report {
             ui.set_status(
                 if ui.get_history() {
                     "来自素材库"
+                } else if self.text.is_empty(){
+                    "未识别到文字，未上传。可重新框选或手动选择远程识别"
                 } else {
                     "在本机处理，保存后可从素材库搜索"
                 }
@@ -105,6 +107,11 @@ pub fn show(report: Report, overlay: Option<slint::Weak<Overlay>>) -> Result<()>
         let i = at.get();
         let text = ui.get_result().to_string();
         match key.as_str() {
+            "remote" if !ui.get_history() && !report.qr && !ui.get_pending() => {
+                if let Err(err) = remote(&ui, report.clone()) {
+                    ui.set_status(err.to_string().into());
+                }
+            }
             "prev" | "next" if !report.codes.is_empty() => {
                 let n = report.codes.len();
                 at.set((i + if key == "prev" { n - 1 } else { 1 }) % n);
@@ -215,4 +222,95 @@ fn history_keeps_only_chosen_code_and_searches_recognized_text() -> Result<()> {
     r.save(&mut lib, 0, "Kiri 本地识别".into())?;
     assert_eq!(lib.search("本地识别", false).len(), 1);
     Ok(())
+}
+
+fn destination(raw: &str, model: &str) -> Result<url::Url> {
+    let endpoint = url::Url::parse(raw.trim()).map_err(|_| anyhow::anyhow!("接口地址无效"))?;
+    ensure!(
+        endpoint.host().is_some()
+            && endpoint.username().is_empty()
+            && endpoint.password().is_none()
+            && endpoint.query().is_none()
+            && endpoint.fragment().is_none()
+            && (endpoint.scheme() == "https"
+                || (endpoint.scheme() == "http"
+                    && kiri_core::core::ocr_provider::is_loopback_url(&endpoint))),
+        "请使用无凭据、无查询参数的 HTTPS 接口或本机回环地址"
+    );
+    ensure!(
+        !model.is_empty() && model.len() <= 256 && !model.chars().any(char::is_control),
+        "模型名称无效"
+    );
+    Ok(endpoint)
+}
+fn remote(ui: &Recognition, report: Arc<Report>) -> Result<()> {
+    let model = ui.get_model_name().trim().to_owned();
+    let endpoint = destination(&ui.get_endpoint(), &model)?;
+    ensure!(
+        !report.png.is_empty() && report.png.len() <= 20 * 1024 * 1024,
+        "选区图片必须在 20 MiB 以内"
+    );
+    ensure!(!ui.get_api_key().trim().is_empty(), "请输入 API 密钥");
+    let token = secrecy::SecretString::from(ui.get_api_key().to_string());
+    ui.set_api_key("".into());
+    let disclosure = format!(
+        "服务来源  {}\n模型  {}\n选区  {} × {} 像素，PNG 共 {} 字节\n\n将发送这张选区图片并替换识别结果。仅此次有效。",
+        endpoint.origin().ascii_serialization(),
+        model,
+        report.width,
+        report.height,
+        report.png.len()
+    );
+    if rfd::MessageDialog::new()
+        .set_title("允许发送本次选区？")
+        .set_description(disclosure)
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show()
+        != rfd::MessageDialogResult::Yes
+    {
+        return Ok(());
+    }
+    ui.set_pending(true);
+    ui.set_status("正在识别，最多等待 45 秒…".into());
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let result = (|| -> Result<String> {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            runtime.block_on(async {
+                let client = kiri_desktop::remote_ocr::RemoteOcrClient::new()?;
+                Ok(client
+                    .recognize(&endpoint, &model, &token, &report.png)
+                    .await?)
+            })
+        })();
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            ui.set_pending(false);
+            match result {
+                Ok(text) => {
+                    ui.set_result(text.into());
+                    ui.set_status("远程识别完成，未自动保存".into());
+                }
+                Err(_) => ui.set_status("远程识别失败，保留原文，未重试".into()),
+            }
+        });
+    });
+    Ok(())
+}
+
+#[test]
+fn reject_unsafe_ocr_destinations_before_confirmation() {
+    for address in [
+        "http://example.net/api",
+        "https://user:secret@example.net",
+        "https://example.net/?key=secret",
+        "https://example.net/#x",
+        "file:///tmp/x",
+    ] {
+        assert!(destination(address, "model").is_err());
+    }
+    assert!(destination("https://example.net/v1/chat/completions", "model").is_ok());
+    assert!(destination("http://127.0.0.1:8000/v1/chat/completions", "model").is_ok());
+    assert!(destination("https://example.net", "model\nspoof").is_err());
 }

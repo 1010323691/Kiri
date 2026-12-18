@@ -79,7 +79,7 @@ fn receive(ui: &Overlay, reply: Reply) {
                 }
                 d.active.as_mut()?.scan = None;
                 match result {
-                    Ok(r) if !r.empty() => return Some(r),
+                    Ok(r) if !r.qr || !r.empty() => return Some(r),
                     Ok(_) => ui.set_status("未识别到内容".into()),
                     Err(_) => ui.set_status("本地识别失败，请检查模型或选区".into()),
                 }

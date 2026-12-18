@@ -321,7 +321,7 @@ export component Photo inherits Window {
 }
 
 export component Recognition inherits Window {
-    title:root.qr?"Kiri Slint   /   二维码":"Kiri Slint   /   本地文字识别";
+    title:root.qr?"Kiri Slint   /   二维码":"Kiri Slint   /   文字识别";
     preferred-width:620px;preferred-height:440px;min-width:480px;min-height:300px;
     background:#f5f7fb;
     in property<bool> qr;
@@ -332,6 +332,11 @@ export component Recognition inherits Window {
     in property<string> status;
     in property<int> total;
     in-out property<string> result;
+    in-out property<string> endpoint;
+    in-out property<string> model-name;
+    in-out property<string> api-key;
+    private property<bool> show-remote;
+
     callback action(string);
     VerticalLayout {padding:16px;spacing:12px;
         HorizontalLayout {spacing:6px;height:32px;
@@ -339,12 +344,21 @@ export component Recognition inherits Window {
             if root.total>1: Tool {label:"上一条";pressed=>{root.action("prev");}}
             if root.total>1: Tool {label:"下一条";pressed=>{root.action("next");}}
         }
+        if root.show-remote && !root.history && !root.qr:VerticalLayout {spacing:6px;
+            LineEdit {text<=>root.endpoint;placeholder-text:"完整接口地址，例如 https://example.org/v1/chat/completions";}
+            HorizontalLayout {spacing:6px;
+                LineEdit {text<=>root.model-name;placeholder-text:"模型名称";}
+                LineEdit {text<=>root.api-key;input-type:password;placeholder-text:"API 密钥（不保存）";}
+                Tool {label:"核对发送内容";enabled:!root.pending;pressed=>{root.action("remote");}}
+            }
+        }
         Rectangle {vertical-stretch:1;background:white;border-radius:8px;clip:true;
-            TextEdit {x:6px;y:6px;width:parent.width - 12px;height:parent.height - 12px;text<=>root.result;read-only:root.qr || root.history;wrap:word-wrap;}
+            TextEdit {x:6px;y:6px;width:parent.width - 12px;height:parent.height - 12px;text<=>root.result;read-only:root.pending || root.qr || root.history;wrap:word-wrap;}
         }
         Text {text:root.status;overflow:elide;color:#526987;height:20px;}
         HorizontalLayout {alignment:end;spacing:8px;
-            if !root.history:Tool {label:"重新框选";pressed=>{root.action("again");}}
+            if !root.history && !root.qr:Tool {label:"远程识别";active:root.show-remote;enabled:!root.pending;pressed=>{root.show-remote=!root.show-remote;root.api-key="";}}
+            if !root.history:Tool {label:"重新框选";enabled:!root.pending;pressed=>{root.action("again");}}
             if root.can-open:Tool {label:"打开链接";pressed=>{root.action("link");}}
             if !root.history:Tool {label:"保存到历史";enabled:!root.pending && root.result!="";pressed=>{root.action("save");}}
             Tool {label:"复制";active:true;enabled:root.result!="";pressed=>{root.action("copy");}}
