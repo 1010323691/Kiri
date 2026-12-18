@@ -136,9 +136,45 @@ export component Library inherits Window {
             Text {text:"素材库位置";color:#34496a;}
             Text {text:root.location;overflow:elide;color:#55708f;}
             HorizontalLayout {spacing:8px;alignment:start;
+                if root.can-video:Tool {label:"恢复待入库录屏";pressed=>{root.action("recover");}}
                 Tool {label:"迁移到文件夹";pressed=>{root.action("migrate");}}
                 Tool {label:"保存设置";active:true;pressed=>{root.action("apply");}}
             }
+        }
+    }
+}
+
+export component SessionPanel inherits Window {
+    in property<bool> scrolling;
+    in property<bool> countdown;
+    in property<bool> started;
+    in property<bool> paused;
+    in property<bool> busy;
+    in property<bool> valid;
+    in property<string> status;
+    in property<image> preview;
+    in-out property<bool> system;
+    in-out property<bool> mic;
+    in-out property<bool> cursor:true;
+    in-out property<bool> gif;
+    callback command(string);
+    title:root.scrolling ? "Kiri  /  滚动截图" : "Kiri  /  区域录制";
+    always-on-top:true;
+    background:#f5f7fb;
+    width:424px; height:root.scrolling || !root.started ? 136px : 98px;
+    VerticalLayout {padding:12px;spacing:8px;
+        Text {text:root.status;color:#142f59;font-size:14px;font-weight:600;overflow:elide;}
+        if root.scrolling:Image {height:34px;source:root.preview;image-fit:contain;}
+        if !root.started && !root.scrolling:HorizontalLayout {spacing:8px;
+            CheckBox {text:"系统音频";enabled:!root.gif;checked<=>root.system;}
+            CheckBox {text:"麦克风";enabled:!root.gif;checked<=>root.mic;}
+            CheckBox {text:"指针";checked<=>root.cursor;}
+            CheckBox {text:"GIF";checked<=>root.gif;}
+        }
+        HorizontalLayout {alignment:end;spacing:8px;
+            if !root.started || root.scrolling || root.countdown:Tool {label:"取消";pressed=>{root.command("cancel");}}
+            if root.started:Tool {label:root.paused ? "继续" : "暂停";enabled:!root.busy;pressed=>{root.command("pause");}}
+            Tool {label:!root.started ? "开始录制" : root.scrolling ? "复制长图" : "停止并保存";active:true;enabled:!root.busy && (!root.scrolling || root.valid);pressed=>{root.command(root.started ? "finish" : "start");}}
         }
     }
 }

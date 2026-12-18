@@ -92,7 +92,14 @@ EOF
 fi
 
 running_pids="$(/usr/bin/pgrep -U "$(/usr/bin/id -u)" -x kiri-slint || true)"
-if [[ -n "$running_pids" ]]; then
+# A signed probe may be staged alongside the installed product. Only allow
+# a fresh, disposable destination under the project's test output directory.
+if [[ "$install_parent" =~ ^"$PROJECT_DIR"/target/diagnostics/probe-[a-zA-Z0-9]{6}$ &&
+      "$install_name" == "Kiri Slint.app" && ! -e "$INSTALL_APP" &&
+      -n "${KIRI_BUILD_APP:-}" && "${KIRI_INSTALL_PROBE:-}" == 1 ]]; then
+  verify_kiri_app "/Applications/Kiri Slint.app"
+  [[ "$(designated_requirement "/Applications/Kiri Slint.app")" == "$new_requirement" ]] || exit 1
+elif [[ -n "$running_pids" ]]; then
   echo "install-app: quit every running Kiri copy before installing (PID ${running_pids//$'\n'/, })" >&2
   exit 1
 fi

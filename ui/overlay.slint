@@ -1,4 +1,4 @@
-export { Library, AssetRow } from "library.slint";
+export { Library, AssetRow, SessionPanel } from "library.slint";
 component Stroke inherits Path {
     in property <string> shape;
     x:0px; y:0px;
@@ -11,6 +11,7 @@ export component Overlay inherits Window {
     no-frame: true;
     always-on-top: true;
     background: #101214;
+    in property<bool> sessions;
     in property <image> frame;
     in property <int> px;
     in property <int> py;
@@ -121,12 +122,14 @@ export component Overlay inherits Window {
     // Keep the toolbar instantiated through selection changes.
     bar := Rectangle {
         visible:root.selected;
-        width:713px; height:40px;
+        width:min(root.width - 12px, root.sessions ? 831px : 713px); height:40px;
         x:clamp(root.a + root.c - self.width, 6px, max(6px,root.width - self.width - 6px));
         y:root.b + root.d + 52px <= root.height ? root.b + root.d + 8px : max(6px, root.b - 48px);
         background:#151c28; border-radius:10px;
-        for item[i] in [{key:"move",label:"调整"},{key:"rect",label:"矩形"},{key:"line",label:"直线"},{key:"arrow",label:"箭头"},{key:"ink",label:"画笔"},{key:"undo",label:"撤销"},{key:"redo",label:"重做"},{key:"ocr",label:"OCR"},{key:"qr",label:"扫码"},{key:"pin",label:"贴图"},{key:"cancel",label:"取消"},{key:"done",label:"复制"}]: Rectangle {
-            x:4px+i*59px; y:4px; width:56px; height:32px; border-radius:6px;
+        for item[i] in [{key:"move",label:"调整"},{key:"rect",label:"矩形"},{key:"line",label:"直线"},{key:"arrow",label:"箭头"},{key:"ink",label:"画笔"},{key:"undo",label:"撤销"},{key:"redo",label:"重做"},{key:"ocr",label:"OCR"},{key:"qr",label:"扫码"},{key:"pin",label:"贴图"},{key:"record",label:"录屏"},{key:"scroll",label:"长图"},{key:"cancel",label:"取消"},{key:"done",label:"复制"}]: Rectangle {
+            visible:root.sessions || (i!=10 && i!=11);
+            property<length> pitch:(bar.width - 5px) / (root.sessions ? 14 : 12);
+            x:4px+(root.sessions || i<10 ? i : i - 2)*self.pitch; y:4px; width:self.pitch - 3px; height:32px; border-radius:6px;
             background:item.key=="done" ? #146ad6 : root.tool==item.key ? #38516d : hit.has-hover ? #303c4e : transparent;
             Text {text:item.label;color:white;font-size:13px;horizontal-alignment:center;vertical-alignment:center;}
             hit := TouchArea {clicked=>{root.action(item.key);}}

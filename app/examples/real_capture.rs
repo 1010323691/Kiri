@@ -23,6 +23,9 @@ fn main() -> anyhow::Result<()> {
         std::env::args().any(|a| a == "--timings"),
         "explicit --timings required"
     );
+    if std::env::args().any(|a| a == "--region-check") {
+        return desktop::check_region();
+    }
     let drag = std::env::args().any(|a| a == "--drag");
     let warm = std::env::args().any(|a| a == "--warm");
     let cycles = if warm { 101 } else { 3 };

@@ -204,7 +204,7 @@ void kiri_tray(void (*callback)(int)) {
     if (!button.image) button.title = @"K";
     button.toolTip = @"Kiri Slint";
     NSMenu *menu = [NSMenu new];
-    for (NSString *name in @[@"打开素材库", @"截图", @"退出 Kiri Slint"]) {
+    for (NSString *name in @[@"打开素材库", @"截图", @"暂停 / 继续", @"结束并保存", @"取消长图", @"退出 Kiri Slint"]) {
         NSMenuItem *entry = [[NSMenuItem alloc] initWithTitle:name action:@selector(invoke:) keyEquivalent:@""];
         entry.target = owner;
         entry.tag = menu.numberOfItems;

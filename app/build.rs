@@ -3,6 +3,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos" {
         println!("cargo:rerun-if-changed=../platform/macos/capture.m");
         println!("cargo:rerun-if-changed=../platform/macos/playback.m");
+        println!("cargo:rerun-if-changed=../platform/macos/record.m");
         for file in ["macos_media.m", "video_export.m"] {
             println!("cargo:rerun-if-changed=../src-tauri/src/{file}");
         }
@@ -19,6 +20,7 @@ fn main() {
         }
         cc.file("../platform/macos/capture.m")
             .file("../platform/macos/playback.m")
+            .file("../platform/macos/record.m")
             .flag("-fobjc-arc")
             .flag("-fblocks")
             .compile("kiri_capture");

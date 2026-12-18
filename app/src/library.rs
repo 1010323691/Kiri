@@ -333,6 +333,11 @@ fn import(files: Vec<PathBuf>) {
 }
 fn action(ui: &Library, key: &str) -> Result<()> {
     match key {
+        #[cfg(target_os = "macos")]
+        "recover" => {
+            session::recover()?;
+            return Ok(());
+        }
         "reload" => {
             reload(ui);
             return Ok(());

@@ -1,13 +1,19 @@
 use super::*;
-use anyhow::{Context, Result, bail, ensure};
-use kiri_core::core::{annotation::AnnotationPixelSize, asset::CaptureAsset, video_project::*};
+#[cfg(any(target_os = "macos", test))]
+use anyhow::{Context, ensure};
+use anyhow::{Result, bail};
+#[cfg(any(target_os = "macos", test))]
+use kiri_core::core::annotation::AnnotationPixelSize;
+use kiri_core::core::{asset::CaptureAsset, video_project::*};
 use std::path::PathBuf;
 
+#[cfg(any(target_os = "macos", test))]
 #[derive(Clone)]
 struct Timeline {
     project: VideoProject,
     undo: Vec<VideoEdit>,
 }
+#[cfg(any(target_os = "macos", test))]
 impl Timeline {
     fn index(&self) -> usize {
         let t = self.project.playhead;
@@ -47,12 +53,12 @@ impl Timeline {
                 next.playhead = segments[idx.min(segments.len() - 1)].start;
             }
             "speed" => {
-                let speeds = [0.25, 0.5, 0.75, 1., 1.25, 1.5, 2., 3., 4.];
+                let speeds = [0.1, 0.25, 0.5, 0.75, 1., 1.25, 1.5, 2., 3., 4., 6., 8.];
                 segments[idx].speed = Some(
                     speeds
                         .into_iter()
                         .find(|v| *v > current.speed.unwrap_or(1.))
-                        .unwrap_or(0.25),
+                        .unwrap_or(0.1),
                 );
             }
             _ => bail!("当前片段无法执行此操作"),

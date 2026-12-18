@@ -8,6 +8,9 @@ mod movie;
 mod pin;
 #[path = "../../render/mod.rs"]
 mod render;
+#[cfg(target_os = "macos")]
+#[path = "../../platform/macos/session.rs"]
+mod session;
 mod settings;
 mod work;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -380,6 +383,28 @@ fn action(ui: &Overlay, key: &str) {
         close(ui);
         return;
     }
+    #[cfg(target_os = "macos")]
+    if matches!(key, "record" | "scroll") {
+        let Some((rect, bounds)) = desktop(|d| {
+            let a = d.active.as_ref()?;
+            if a.scan.is_some() || !a.marks.is_empty() {
+                return None;
+            }
+            Some((a.selection.rect()?, a.bounds))
+        }) else {
+            ui.set_status("请先撤销标注再开始".into());
+            return;
+        };
+        if rect.w < 32 || rect.h < 32 {
+            ui.set_status("请扩大选区至至少 32 × 32".into());
+            return;
+        }
+        close(ui);
+        if let Err(e) = session::open(rect, bounds, key == "scroll") {
+            library::error(e.to_string());
+        }
+        return;
+    }
     let done = desktop(|d| {
         let Some(a) = d.active.as_mut() else {
             return false;
@@ -466,6 +491,10 @@ fn bind(ui: &Overlay) {
     #[cfg(target_os = "macos")]
     let weak = ui.as_weak();
     ui.on_start(move || {
+        #[cfg(target_os = "macos")]
+        if session::active() {
+            return;
+        }
         desktop(|d| {
             if d.active.is_none() && !d.loading {
                 #[cfg(target_os = "macos")]
@@ -646,6 +675,11 @@ pub fn initialize(root: std::path::PathBuf) -> anyhow::Result<Overlay> {
         })
         .select()?;
     let ui = Overlay::new()?;
+    #[cfg(target_os = "macos")]
+    {
+        ui.set_sessions(true);
+        session::configure(settings::config(&root));
+    }
     let jobs = work::spawn(ui.as_weak(), device, root);
     DESKTOP.with_borrow_mut(|slot| {
         *slot = Some(Desktop {
@@ -756,4 +790,21 @@ pub fn check_library() -> anyhow::Result<()> {
         d.jobs.shutdown();
     }
     Ok(())
+}
+#[cfg(all(feature = "probe", target_os = "macos"))]
+pub fn check_region() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let _ui = initialize(temp.path().to_owned())?;
+    let control = SessionPanel::new()?;
+    control.show()?;
+    let t = std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        let result = session::check_region();
+        let _ = slint::invoke_from_event_loop(|| {
+            let _ = slint::quit_event_loop();
+        });
+        result
+    });
+    slint::run_event_loop_until_quit()?;
+    t.join().unwrap()
 }
