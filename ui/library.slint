@@ -33,6 +33,7 @@ export component Library inherits Window {
     in property<bool> busy;
     in property<bool> can-video;
     in property<bool> playing;
+    in property<float> watch:1;
     in property<float> duration;
     in-out property<float> position;
     in property<string> clip-info;
@@ -99,6 +100,7 @@ export component Library inherits Window {
                     if root.movie && root.can-video && root.section!=6:VerticalLayout {spacing:7px;
                         HorizontalLayout {spacing:6px;height:32px;
                             Tool {label:root.playing?"暂停":"播放";pressed=>{root.action("play");}}
+                            Tool {label:"观看 "+root.watch+"×";pressed=>{root.action("watch");}}
                             Slider {minimum:0;maximum:max(0.001,root.duration);value:root.position;changed(v)=>{root.seek(v,false);}released(v)=>{root.seek(v,true);}}
                             Text {text:round(root.position*10)/10+" / "+round(root.duration*10)/10+" 秒";color:#45607c;}
                         }
@@ -117,6 +119,7 @@ export component Library inherits Window {
                         Tool {label:"改名";pressed=>{root.action("rename");}}
                         Tool {label:"+ 标签";pressed=>{root.action("tag");}}
                         Tool {label:"− 标签";pressed=>{root.action("untag");}}
+                        if !root.movie:Tool {label:"编辑";pressed=>{root.action("photo");}}
                         if !root.movie:Tool {label:"贴图";pressed=>{root.action("pin");}}
                         if !root.movie:Tool {label:"复制";active:true;pressed=>{root.action("copy");}}
                     }
@@ -175,6 +178,74 @@ export component SessionPanel inherits Window {
             if !root.started || root.scrolling || root.countdown:Tool {label:"取消";pressed=>{root.command("cancel");}}
             if root.started:Tool {label:root.paused ? "继续" : "暂停";enabled:!root.busy;pressed=>{root.command("pause");}}
             Tool {label:!root.started ? "开始录制" : root.scrolling ? "复制长图" : "停止并保存";active:true;enabled:!root.busy && (!root.scrolling || root.valid);pressed=>{root.command(root.started ? "finish" : "start");}}
+        }
+    }
+}
+
+export component Photo inherits Window {
+    title:"Kiri Slint   /   图片编辑";
+    preferred-width:980px;preferred-height:700px;min-width:800px;min-height:440px;
+    background:#f5f7fb;
+    in property<image> picture;
+    in property<string> info;
+    in property<bool> busy;
+    in property<bool> can-crop;
+    in-out property<int> tool;
+    in-out property<string> content;
+    private property<float> zoom:1;
+    private property<float> factor:min(stage.width/1px / max(1,picture.width),stage.height/1px / max(1,picture.height))*zoom;
+    callback action(string);
+    callback draw(int,float,float);
+    VerticalLayout {padding:14px;spacing:10px;
+        HorizontalLayout {height:32px;spacing:5px;
+            for label[i] in ["矩形","箭头","直线","画笔","马赛克","模糊","文字","裁剪"]:Tool {
+                label:label;active:root.tool==i;enabled:!root.busy && (i!=7 || root.can-crop);
+                pressed=>{root.tool=i;}
+            }
+            Rectangle {horizontal-stretch:1;}
+            Tool {label:"撤销";enabled:!root.busy;pressed=>{root.action("undo");}}
+            Tool {label:"重做";enabled:!root.busy;pressed=>{root.action("redo");}}
+            Tool {label:"保存";active:true;enabled:!root.busy;pressed=>{root.action("save");}}
+        }
+        if root.tool==6:LineEdit {text<=>root.content;placeholder-text:"输入文字，再拖出文字区域";}
+        stage:=Rectangle {background:#172334;clip:true;vertical-stretch:1;
+            view:=Flickable {
+                width:100%;height:100%;interactive:false;
+                content-width:max(self.width,root.picture.width*root.factor*1px);
+                content-height:max(self.height,root.picture.height*root.factor*1px);
+                canvas:=Rectangle {
+                    width:root.picture.width*root.factor*1px;
+                    height:root.picture.height*root.factor*1px;
+                    x:(view.content-width - self.width)/2;
+                    y:(view.content-height - self.height)/2;
+                    Image {width:100%;height:100%;source:root.picture;image-fit:fill;}
+                    if drag.pressed:Rectangle {
+                        x:min(drag.pressed-x,drag.mouse-x);y:min(drag.pressed-y,drag.mouse-y);
+                        width:abs(drag.pressed-x - drag.mouse-x);height:abs(drag.pressed-y - drag.mouse-y);
+                        border-width:1px;border-color:#68b8ff;background:#53acff22;
+                    }
+                    drag:=TouchArea {
+                        enabled:!root.busy;mouse-cursor:crosshair;
+                        pointer-event(e)=>{
+                            if e.button==PointerEventButton.left && (e.kind==PointerEventKind.down || e.kind==PointerEventKind.up){
+                                root.draw(e.kind==PointerEventKind.down?1:2,self.mouse-x/self.width,self.mouse-y/self.height);
+                            }
+                        }
+                        moved=>{if self.pressed && root.tool==3{root.draw(0,self.mouse-x/self.width,self.mouse-y/self.height);}}
+                        scroll-event(e)=>{
+                            view.content-x=clamp(view.content-x+e.delta-x,view.width - view.content-width,0px);
+                            view.content-y=clamp(view.content-y+e.delta-y,view.height - view.content-height,0px);
+                            return accept;
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {height:32px;spacing:8px;
+            Text {text:root.info;color:#395274;horizontal-stretch:1;overflow:elide;vertical-alignment:center;}
+            Tool {label:"−";pressed=>{root.zoom=max(1,root.zoom/1.25);view.content-x=0px;view.content-y=0px;}}
+            Tool {label:"适应窗口";pressed=>{root.zoom=1;view.content-x=0px;view.content-y=0px;}}
+            Tool {label:"+";pressed=>{root.zoom=min(6,root.zoom*1.25);}}
         }
     }
 }

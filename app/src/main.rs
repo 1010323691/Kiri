@@ -5,6 +5,7 @@ mod macos;
 slint::include_modules!();
 mod library;
 mod movie;
+mod photo;
 mod pin;
 #[path = "../../render/mod.rs"]
 mod render;
@@ -854,6 +855,8 @@ pub fn check_library() -> anyhow::Result<()> {
             }
             match step {
                 0 if ui.get_movie() && ui.get_editing() => {
+                    ui.invoke_action("watch".into());
+                    assert_eq!(ui.get_watch(), 1.25);
                     ui.invoke_action("play".into());
                     step = 1;
                 }
@@ -876,6 +879,24 @@ pub fn check_library() -> anyhow::Result<()> {
                 }
                 4 if ui.get_rows().row_count() == 1 && ui.get_picture().size().width > 0 => {
                     assert!(ui.get_title_text().contains("示例"));
+                    ui.invoke_action("photo".into());
+                    step = 11;
+                }
+                11 if photo::ready().is_some() => {
+                    let win = photo::ready().unwrap();
+                    assert_eq!(win.get_picture().size().width, 640);
+                    win.set_tool(7);
+                    win.invoke_draw(1, 0.25, 0.25);
+                    win.invoke_draw(2, 0.75, 0.75);
+                    step = 12;
+                }
+                12 if photo::ready().is_some() => {
+                    let win = photo::ready().unwrap();
+                    assert_eq!(win.get_picture().size().width, 320);
+                    win.invoke_action("save".into());
+                    step = 13;
+                }
+                13 if ui.get_picture().size().width == 320 => {
                     ui.invoke_action("favorite".into());
                     step = 5;
                 }

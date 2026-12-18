@@ -136,7 +136,7 @@ pub fn tray(ui: &super::Overlay) {
                             super::library::error("请先结束录屏或长图会话".into());
                         } else if super::library::current().is_some_and(|u| u.get_busy()) {
                             super::library::error("导出中，请先取消或等待完成".into());
-                        } else if super::movie::can_leave() {
+                        } else if super::photo::can_leave() && super::movie::can_leave() {
                             let _ = slint::quit_event_loop();
                         }
                     }

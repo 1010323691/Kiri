@@ -122,6 +122,7 @@ pub fn open(
         unsafe { kiri_video_open(h.ns_view.as_ptr(), path.as_ptr()) }
     });
     ensure!(opened == Some(true), "无法打开 AVFoundation 预览");
+    ui.set_watch(1.);
     ui.set_duration(duration as _);
     ui.set_position(project.playhead as _);
     ui.set_playing(false);
@@ -172,7 +173,7 @@ pub fn open(
                         e.timeline.project.playhead = seg.start;
                         unsafe {
                             kiri_video_seek(seg.start, true);
-                            kiri_video_rate(seg.speed.unwrap_or(1.) as _);
+                            kiri_video_rate(seg.speed.unwrap_or(1.) as f32 * ui.get_watch());
                         }
                     }
                 } else {
@@ -215,6 +216,14 @@ pub fn seek(ui: &Library, t: f32, exact: bool) {
         e.active = e.timeline.index();
         unsafe {
             kiri_video_seek(t, exact);
+            if exact && ui.get_playing() {
+                kiri_video_rate(
+                    e.timeline.project.edit.segments[e.active]
+                        .speed
+                        .unwrap_or(1.) as f32
+                        * ui.get_watch(),
+                );
+            }
         }
         ui.set_position(t as _);
         update(ui, e);
@@ -232,6 +241,24 @@ pub fn action(ui: &Library, key: &str) -> Result<()> {
     }
     EDITOR.with_borrow_mut(|s| {
         let e = s.as_mut().context("视频未就绪")?;
+        if key == "watch" {
+            let next = [0.1, 0.25, 0.5, 0.75, 1., 1.25, 1.5, 2., 3., 4., 6., 8.]
+                .into_iter()
+                .find(|v| *v > ui.get_watch())
+                .unwrap_or(0.1);
+            ui.set_watch(next);
+            if ui.get_playing() {
+                unsafe {
+                    kiri_video_rate(
+                        e.timeline.project.edit.segments[e.active]
+                            .speed
+                            .unwrap_or(1.) as f32
+                            * next,
+                    );
+                }
+            }
+            return Ok(());
+        }
         if key == "play" {
             let play = !ui.get_playing();
             let p = &e.timeline.project;
@@ -245,7 +272,7 @@ pub fn action(ui: &Library, key: &str) -> Result<()> {
             }
             unsafe {
                 kiri_video_rate(if play {
-                    p.edit.segments[e.active].speed.unwrap_or(1.) as _
+                    p.edit.segments[e.active].speed.unwrap_or(1.) as f32 * ui.get_watch()
                 } else {
                     0.
                 });

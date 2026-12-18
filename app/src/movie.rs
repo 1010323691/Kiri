@@ -53,12 +53,12 @@ impl Timeline {
                 next.playhead = segments[idx.min(segments.len() - 1)].start;
             }
             "speed" => {
-                let speeds = [0.1, 0.25, 0.5, 0.75, 1., 1.25, 1.5, 2., 3., 4., 6., 8.];
+                let speeds = [0.25, 0.5, 0.75, 1., 1.25, 1.5, 2., 3., 4.];
                 segments[idx].speed = Some(
                     speeds
                         .into_iter()
                         .find(|v| *v > current.speed.unwrap_or(1.))
-                        .unwrap_or(0.1),
+                        .unwrap_or(0.25),
                 );
             }
             _ => bail!("当前片段无法执行此操作"),

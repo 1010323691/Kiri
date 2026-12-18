@@ -207,7 +207,7 @@ fn describe(ui: &Library, a: &CaptureAsset) {
             .into(),
     );
 }
-fn select(ui: &Library, id: String) {
+pub(super) fn select(ui: &Library, id: String) {
     if !movie::can_leave() {
         return;
     }
@@ -246,7 +246,15 @@ fn select(ui: &Library, id: String) {
         let img = if a.kind == CaptureKind::Video {
             None
         } else {
-            Some(decode(&path)?.thumbnail(1700, 1200).to_rgba8())
+            let image = decode(&path)?;
+            Some(
+                if image.width() > 1700 || image.height() > 1200 {
+                    image.thumbnail(1700, 1200)
+                } else {
+                    image
+                }
+                .into_rgba8(),
+            )
         };
         let _ = weak.upgrade_in_event_loop(move |ui| {
             if ui.get_uid() != id.as_str() {
@@ -333,6 +341,10 @@ fn import(files: Vec<PathBuf>) {
 }
 fn action(ui: &Library, key: &str) -> Result<()> {
     match key {
+        "photo" => {
+            photo::open(Uuid::parse_str(&ui.get_uid())?);
+            return Ok(());
+        }
         #[cfg(target_os = "macos")]
         "recover" => {
             session::recover()?;

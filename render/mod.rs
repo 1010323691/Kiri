@@ -15,7 +15,7 @@ pub struct Export {
     pub rendered: RgbaImage,
     pub document: AnnotationDocument,
 }
-fn png(image: &RgbaImage) -> Result<Vec<u8>> {
+pub fn png(image: &RgbaImage) -> Result<Vec<u8>> {
     let mut bytes = Cursor::new(Vec::new());
     image.write_to(&mut bytes, ImageFormat::Png)?;
     Ok(bytes.into_inner())
