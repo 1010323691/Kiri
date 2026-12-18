@@ -1,5 +1,5 @@
 import { TextEdit, LineEdit, ListView, Slider, CheckBox, ComboBox } from "std-widgets.slint";
-export struct AssetRow { uid:string, name:string, detail:string, favorite:bool, movie:bool, }
+export struct AssetRow { uid:string, name:string, detail:string, favorite:bool, movie:bool, picked:bool, thumb:image, }
 export component Tool inherits Rectangle {
     in property<string> label;
     in property<bool> active;
@@ -71,6 +71,10 @@ export component Library inherits Window {
     out property<float> vh:stage.height / 1px;
     callback action(string);
     callback select-asset(string);
+    callback toggle-row(int);
+    in property<int> picked-count;
+    out property<int> first-visible:max(0,floor(-assets.content-y/62px));
+    changed first-visible=>{root.action("thumbnails");}
     callback seek(float,bool);
     callback jump(int);
     VerticalLayout {
@@ -90,18 +94,38 @@ export component Library inherits Window {
             Rectangle { width:294px;background:white;border-radius:12px;
                 VerticalLayout {padding:10px;spacing:8px;
                     LineEdit {placeholder-text:"搜索名称、标签或文字";text<=>root.query;edited(_)=>{root.action("search");}}
-                    ListView {
-                        for asset in root.rows: Rectangle {
+                    assets:=ListView {
+                        for asset[i] in root.rows: Rectangle {
                             height:62px; border-radius:8px;
                             background:asset.uid==root.uid ? #e4eefd : pick.has-hover ? #f4f7fb : white;
-                            VerticalLayout {padding-left:12px;padding-right:10px;padding-top:9px;padding-bottom:9px;
+                            Image {x:30px;y:9px;width:44px;height:44px;source:asset.thumb;image-fit:contain;}
+                            VerticalLayout {padding-left:82px;padding-right:10px;padding-top:9px;padding-bottom:9px;
                                 Text {text:(asset.favorite?"★  ":"")+asset.name;color:#162f50;font-weight:600;overflow:elide;}
                                 Text {text:asset.detail;color:#62738c;font-size:12px;overflow:elide;}
                             }
-                            pick:=TouchArea {clicked=>{root.select-asset(asset.uid);}}
+                            pick:=TouchArea {x:30px;width:parent.width - 30px;clicked=>{root.select-asset(asset.uid);}}
+                            Rectangle {x:5px;width:18px;height:18px;border-radius:4px;border-width:1px;border-color:asset.picked?#2063d6:#bac7d6;background:asset.picked?#2063d6:white;
+                                Text {text:asset.picked?"✓":"";color:white;horizontal-alignment:center;vertical-alignment:center;}
+                                TouchArea {clicked=>{root.toggle-row(i);}}
+                            }
                         }
                     }
-                    Text {text:root.rows.length + " 项";color:#64758e;font-size:12px;height:22px;}
+                    HorizontalLayout {height:32px;spacing:5px;
+                        Text {text:root.picked-count>0?"选中 "+root.picked-count+" 项":root.rows.length+" 项";color:#64758e;font-size:12px;vertical-alignment:center;horizontal-stretch:1;}
+                        Tool {label:"全选";pressed=>{root.action("batch-all");}}
+                        Tool {label:"清空选择";pressed=>{root.action("batch-none");}}
+                    }
+                    if root.picked-count>0:HorizontalLayout {height:32px;spacing:4px;
+                        if root.section!=6:Tool {label:"收藏";pressed=>{root.action("batch-star");}}
+                        if root.section!=6:Tool {label:"取消收藏";pressed=>{root.action("batch-unstar");}}
+                        Tool {label:"导出";pressed=>{root.action("batch-export");}}
+                        Tool {label:root.section==6?"恢复":"回收";pressed=>{root.action("batch-trash");}}
+                    }
+                    if root.picked-count>0:HorizontalLayout {height:32px;spacing:4px;
+                        LineEdit {text<=>root.field;placeholder-text:"批量标签";horizontal-stretch:1;}
+                        Tool {label:"添加";pressed=>{root.action("batch-add");}}
+                        Tool {label:"移除";pressed=>{root.action("batch-remove");}}
+                    }
                 }
             }
             Rectangle { background:white;border-radius:12px;horizontal-stretch:1;

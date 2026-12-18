@@ -5,11 +5,13 @@ use kiri_core::core::{
     library::{AssetLibrary, AssetTagEdit},
     library_location::{LibraryContext, migrate_library, target_root_for_container},
 };
+use slint::Model;
 use std::{
     cell::Cell,
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
+mod rows;
 
 thread_local! {
     static WINDOW:RefCell<Option<Library>>=const{RefCell::new(None)};
@@ -85,6 +87,10 @@ pub fn open(overlay: &Overlay) {
         }
     });
     let weak = ui.as_weak();
+    ui.on_toggle_row({
+        let weak = weak.clone();
+        move |idx| rows::toggle(&weak.unwrap(), idx as usize)
+    });
     ui.on_select_asset(move |id| {
         let ui = weak.unwrap();
         if ui.get_uid() != id {
@@ -103,6 +109,7 @@ pub fn open(overlay: &Overlay) {
         ui.set_picture(Default::default());
         ui.set_uid("".into());
         ui.set_movie(false);
+        rows::reset(&ui);
         ui.set_rows(Default::default());
         ui.set_note("".into());
         slint::CloseRequestResponse::HideWindow
@@ -160,6 +167,8 @@ fn reload(ui: &Library) {
             let rows = items
                 .iter()
                 .map(|a| AssetRow {
+                    picked: false,
+                    thumb: Default::default(),
                     uid: a.id.to_string().into(),
                     name: title(a).into(),
                     detail: format!(
@@ -180,7 +189,9 @@ fn reload(ui: &Library) {
                     movie: a.kind == CaptureKind::Video,
                 })
                 .collect::<Vec<_>>();
+            rows::reset(&ui);
             ui.set_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
+            rows::schedule(&ui);
             if let Some(a) = items
                 .iter()
                 .find(|a| a.id.to_string() == ui.get_uid().as_str())
@@ -357,6 +368,13 @@ fn startup(ui: &Library, change: Option<bool>) -> Result<()> {
     Ok(())
 }
 fn action(ui: &Library, key: &str) -> Result<()> {
+    if key == "thumbnails" {
+        rows::schedule(ui);
+        return Ok(());
+    }
+    if key.starts_with("batch-") {
+        return rows::batch(ui, key);
+    }
     match key {
         "history" => {
             let id = Uuid::parse_str(&ui.get_uid())?;
