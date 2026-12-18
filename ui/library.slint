@@ -44,6 +44,14 @@ export component Library inherits Window {
     in property<bool> can-video;
     in property<bool> playing;
     in property<float> watch:1;
+    in property<bool> native-effects;
+    in-out property<int> preset;
+    in-out property<int> fx-tool;
+    in-out property<float> fx-x:0.25;
+    in-out property<float> fx-y:0.25;
+    in-out property<float> fx-w:0.5;
+    in-out property<float> fx-h:0.5;
+    in property<float> aspect:1;
     in property<float> duration;
     in-out property<float> position;
     in property<string> clip-info;
@@ -104,10 +112,29 @@ export component Library inherits Window {
                     }
                     stage:=Rectangle {background:#172334;clip:true;vertical-stretch:1;
                         Image {width:100%;height:100%;source:root.picture;image-fit:contain;}
+                        if root.movie && root.native-effects:TouchArea {
+                            width:min(parent.width,parent.height*root.aspect);height:self.width/root.aspect;
+                            mouse-cursor:crosshair;
+                            pointer-event(e)=>{
+                                if e.kind==PointerEventKind.up && e.button==PointerEventButton.left && root.fx-tool<5{
+                                    root.fx-x=clamp(min(self.pressed-x,self.mouse-x)/self.width,0,1);
+                                    root.fx-y=clamp(min(self.pressed-y,self.mouse-y)/self.height,0,1);
+                                    root.fx-w=clamp(max(self.pressed-x,self.mouse-x)/self.width,0,1) - root.fx-x;
+                                    root.fx-h=clamp(max(self.pressed-y,self.mouse-y)/self.height,0,1) - root.fx-y;
+                                    if root.fx-w>=0.02 && root.fx-h>=0.02 {root.action("apply-effect");}
+                                }
+                            }
+                        }
                         if root.uid=="":Text {text:"截图或导入文件后，在这里预览";color:#b4c3d7;horizontal-alignment:center;vertical-alignment:center;}
                     }
                     if root.note!="":Text {text:root.note;overflow:elide;color:#47607e;height:24px;}
                     if root.movie && root.can-video && root.section!=6:VerticalLayout {spacing:7px;
+                        if root.native-effects:HorizontalLayout {height:32px;spacing:6px;
+                            ComboBox {width:125px;model:["隐私遮挡","模糊","马赛克","局部放大","聚光","背景","淡入淡出"];current-index<=>root.fx-tool;}
+                            Text {text:root.fx-tool<5?"在画面中拖出效果区域，应用于当前片段":"应用于当前片段";horizontal-stretch:1;vertical-alignment:center;font-size:12px;color:#455e7a;overflow:elide;}
+                            if root.fx-tool>=5:Tool {label:"添加";pressed=>{root.action("apply-effect");}}
+                            Tool {label:"移除末项";pressed=>{root.action("remove-effect");}}
+                        }
                         HorizontalLayout {spacing:6px;height:32px;
                             Tool {label:root.playing?"暂停":"播放";pressed=>{root.action("play");}}
                             Tool {label:"观看 "+root.watch+"×";pressed=>{root.action("watch");}}
@@ -119,6 +146,7 @@ export component Library inherits Window {
                         }
                         HorizontalLayout {height:32px;spacing:5px;
                             Text {text:root.clip-info;color:#455e7a;font-size:12px;overflow:elide;horizontal-stretch:1;}
+                            ComboBox {width:94px;model:["原尺寸","分享","小文件"];current-index<=>root.preset;selected(_)=>{root.action("preset");}}
                             Tool {label:"保存工程";enabled:root.editing;pressed=>{root.action("draft");}}
                             Tool {label:"转 GIF";enabled:!root.busy;pressed=>{root.action("gif");}}
                             Tool {label:root.busy?"取消导出":"导出 MP4";active:true;enabled:root.editing;pressed=>{root.action("export");}}

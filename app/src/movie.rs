@@ -20,6 +20,55 @@ impl Timeline {
             .or_else(|| segments.iter().position(|s| t == s.end))
             .unwrap_or(0)
     }
+    fn effect(&mut self, tool: i32, [x, y, w, h]: [f64; 4], start: f64, end: f64) -> Result<()> {
+        use ProjectEffectKind::*;
+        let (kind, mask_style) = match tool {
+            0 => (Mask, Some(ProjectMaskStyle::Solid)),
+            1 => (Mask, Some(ProjectMaskStyle::Blur)),
+            2 => (Mask, Some(ProjectMaskStyle::Pixelate)),
+            3 => (Zoom, None),
+            4 => (Spotlight, None),
+            5 => (Frame, None),
+            6 => (Fade, None),
+            _ => anyhow::bail!("无效效果"),
+        };
+        let (x, y, width, height) = match kind {
+            Frame | Fade => (0., 0., 1., 1.),
+            Zoom => {
+                let v = w.max(h);
+                (
+                    (x + (w - v) / 2.).clamp(0., 1. - v),
+                    (y + (h - v) / 2.).clamp(0., 1. - v),
+                    v,
+                    v,
+                )
+            }
+            _ => (x, y, w, h),
+        };
+        let mut next = self.project.clone();
+        next.edit.effects.push(ProjectEffect {
+            id: uuid::Uuid::new_v4().to_string(),
+            kind,
+            start,
+            end,
+            x,
+            y,
+            width,
+            height,
+            mask_style,
+            strength: Some(0.55),
+            transition: Some(if matches!(kind, Zoom | Fade) { 0.3 } else { 0. }),
+            color: Some(if kind == Frame { 0x172334 } else { 0 }),
+            layer: None,
+        });
+        next.validate().context("选区太小或同类镜头效果时间重叠")?;
+        if self.undo.len() >= 64 {
+            self.undo.remove(0);
+        }
+        self.undo.push(self.project.edit.clone());
+        self.project = next;
+        Ok(())
+    }
     fn change(&mut self, key: &str) -> Result<()> {
         if key == "undo" {
             self.project.edit = self.undo.pop().context("没有可撤销的操作")?;
@@ -31,6 +80,9 @@ impl Timeline {
         let segments = &mut next.edit.segments;
         let mut current = segments[idx].clone();
         match key {
+            "remove-effect" => {
+                next.edit.effects.pop().context("没有效果")?;
+            }
             "split" => {
                 ensure!(
                     t - current.start >= 0.05 && current.end - t >= 0.05,
@@ -111,5 +163,11 @@ mod tests {
         timeline.change("undo").unwrap();
         timeline.change("undo").unwrap();
         assert_eq!(timeline.project.edit.segments.len(), 1);
+        timeline.effect(0, [0.2, 0.1, 0.4, 0.5], 0., 1.).unwrap();
+        timeline.effect(3, [0.6, 0.1, 0.1, 0.6], 0., 1.).unwrap();
+        assert!(timeline.effect(3, [0., 0., 0.1, 0.3], 0., 1.).is_err());
+        assert_eq!(timeline.project.edit.effects.len(), 2);
+        timeline.change("undo").unwrap();
+        assert_eq!(timeline.project.edit.effects.len(), 1);
     }
 }

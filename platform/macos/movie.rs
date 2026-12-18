@@ -2,14 +2,22 @@ use super::*;
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ffi::{CString, c_char, c_void};
 unsafe extern "C" {
-    pub(super) fn kiri_video_open(view: *mut c_void, path: *const c_char) -> bool;
+    pub(super) fn kiri_video_open(
+        view: *mut c_void,
+        path: *const c_char,
+        effects: *const VideoEffect,
+        count: usize,
+        order: *const usize,
+    ) -> bool;
     pub(super) fn kiri_video_close();
     pub(super) fn kiri_video_layout(x: f64, y: f64, w: f64, h: f64, hide: bool);
     pub(super) fn kiri_video_time() -> f64;
     pub(super) fn kiri_video_seek(position: f64, exact: bool);
     pub(super) fn kiri_video_rate(rate: f32);
 }
-pub(super) fn attach(ui: &Library, source: &std::path::Path) -> Result<()> {
+pub(super) fn attach(ui: &Library, source: &std::path::Path, project: &VideoProject) -> Result<()> {
+    let effects = effect_list(project);
+    let order = kiri_desktop::effect_order(&effects);
     let path = CString::new(source.as_os_str().as_encoded_bytes())?;
     let opened = ui.window().with_winit_window(|w| {
         let Ok(handle) = w.window_handle() else {
@@ -18,7 +26,15 @@ pub(super) fn attach(ui: &Library, source: &std::path::Path) -> Result<()> {
         let RawWindowHandle::AppKit(h) = handle.as_raw() else {
             return false;
         };
-        unsafe { kiri_video_open(h.ns_view.as_ptr(), path.as_ptr()) }
+        unsafe {
+            kiri_video_open(
+                h.ns_view.as_ptr(),
+                path.as_ptr(),
+                effects.as_ptr(),
+                effects.len(),
+                order.as_ptr(),
+            )
+        }
     });
     ensure!(opened == Some(true), "无法打开 AVFoundation 预览");
     Ok(())

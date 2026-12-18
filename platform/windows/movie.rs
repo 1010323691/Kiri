@@ -26,7 +26,11 @@ impl Drop for Player {
     }
 }
 thread_local! {static PLAYER:RefCell<Option<Player>>=const{RefCell::new(None)};}
-pub(super) fn attach(ui: &Library, source: &std::path::Path) -> Result<()> {
+pub(super) fn attach(
+    ui: &Library,
+    source: &std::path::Path,
+    _project: &VideoProject,
+) -> Result<()> {
     let parent = ui
         .window()
         .with_winit_window(|w| {

@@ -8,6 +8,7 @@ fn main() {
             println!("cargo:rerun-if-changed=../src-tauri/src/{file}");
         }
         cc::Build::new()
+            .define("KIRI_SLINT", "1")
             .file("../src-tauri/src/macos_media.m")
             .file("../src-tauri/src/video_export.m")
             .file("../src-tauri/src/macos_startup.m")

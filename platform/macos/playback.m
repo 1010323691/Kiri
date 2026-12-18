@@ -3,6 +3,12 @@
 
 // Main thread only. The layer stays in the Slint library window and AVFoundation
 // owns decode surfaces and the audio clock.
+extern AVVideoComposition *kiri_preview_composition(AVAsset *,const void *,size_t,const size_t *);
+@interface KiriVideoHost : NSView
+@end
+@implementation KiriVideoHost
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+@end
 static AVPlayer *player;
 static AVPlayerLayer *layer;
 static NSView *host;
@@ -23,16 +29,21 @@ void kiri_video_close(void) {
     layer = nil;
     player = nil;
 }
-bool kiri_video_open(void *view, const char *source) {
+bool kiri_video_open(void *view, const char *source,const void *effects,size_t count,const size_t *order) {
     kiri_video_close();
     NSView *parent = (__bridge NSView *)view;
     NSString *path = [[NSFileManager defaultManager] stringWithFileSystemRepresentation:source length:strlen(source)];
     if (!parent || !path) return false;
-    player = [AVPlayer playerWithURL:[NSURL fileURLWithPath:path]];
+    AVPlayerItem *item=[AVPlayerItem playerItemWithURL:[NSURL fileURLWithPath:path]];
+    if(count){
+        item.videoComposition=kiri_preview_composition(item.asset,effects,count,order);
+        if (!item.videoComposition) return false;
+    }
+    player = [AVPlayer playerWithPlayerItem:item];
     player.actionAtItemEnd = AVPlayerActionAtItemEndPause;
     layer = [AVPlayerLayer playerLayerWithPlayer:player];
     layer.videoGravity = AVLayerVideoGravityResizeAspect;
-    host = [[NSView alloc] initWithFrame:NSZeroRect];
+    host = [[KiriVideoHost alloc] initWithFrame:NSZeroRect];
     host.wantsLayer = YES;
     host.layer = layer;
     [parent addSubview:host];

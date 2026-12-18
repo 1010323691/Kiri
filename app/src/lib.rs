@@ -48,3 +48,7 @@ pub mod startup;
 #[cfg(windows)]
 #[path = "../../platform/windows/mod.rs"]
 pub mod win;
+
+pub fn effect_order(effects: &[video_export::VideoEffect]) -> Vec<usize> {
+    video_export::composition_order(effects, &[])
+}

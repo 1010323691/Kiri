@@ -45,3 +45,37 @@ The signed arm64 diagnostic ran on Apple M6, macOS 27.2.1, external 3840 × 2160
 The 100 warm cycles had P95 112.690 ms to the first presented frame, exceeding 100 ms. Toolbar presentation P95 was 31.806 ms. Idle RSS median increased by 0.195 MiB during the selection and dismissal workload. This does not certify the mixed 4K/5K workload. The macOS gate remains closed.
 
 A later experiment mapping a hidden placeholder before capture missed the stationary frame in 16 of 100 trials. That experiment was reverted. Its 88 load samples showed 41.67% maximum host CPU, 14.59% maximum process CPU relative to one core, 68% maximum device GPU, normal pressure, nominal thermal state and no new swapouts. These load samples belong to the rejected experiment only.
+
+## Native workflow checks
+
+Use a temporary library throughout development. Never point the test executable at an installed library. The normal app reads the existing Slint configuration and starts in the tray. The development environment variable changes both the library and settings root.
+
+```sh
+export KIRI_DEV_LIBRARY="$(mktemp -d)/library"
+cargo run --release --locked --example library_check --features probe
+cargo run --release --locked --example library_check --features probe -- /absolute/path/to/test-card.mp4
+cargo check --locked --target x86_64-pc-windows-msvc -p kiri-desktop --tests
+```
+
+The video check needs a disposable, decodable MP4 longer than one second on macOS. It exercises playback, seeking, splitting, a privacy mask and saving the project. Both variants exercise search, photo cropping, favorite, trash and restore through Slint callbacks. The harness does not operate on the installed app. All synthetic sources are confined to tests or explicit examples.
+
+For a second launch, run the same installed executable with the same test environment and exactly one of the following arguments.
+
+| Command | Expected result |
+| --- | --- |
+| `--library` | Focus or open the library |
+| `--capture` | Enter selection |
+| `--record` | Select a region, then configure recording |
+| `--ocr` | Select a region, then recognize locally |
+| `--toggle-recording-pause` | Pause or resume an active recording |
+| `--stop-recording` | Finish the current recording |
+| `--finish-scroll-capture` | Finish a validated scrolling capture |
+| `--cancel-scroll-capture` | Discard the current scrolling capture |
+
+The single-instance test uses a private per-launch directory and a filesystem watcher. It checks that duplicate and malformed flags are rejected, and that stale requests from a previous launch cannot control the new owner.
+
+## Packaging for internal checks
+
+Set the local certificate fingerprint in `KIRI_SIGNING_IDENTITY` on macOS. Run `cargo xtask package --offline` on a host with prepared OCR models. Omit `--offline` to allow retrieval of missing pinned OCR resources. Cargo dependency resolution is controlled separately by Cargo. The package command builds for the current host and writes an isolated directory in `target/packages`. Run `shasum -a 256 -c SHA256SUMS` there. macOS uses codesign and hdiutil, Windows uses NSIS makensis, and Linux uses dpkg-deb. Packaging does not install, upload, notarize, or attest to an interactive display test.
+
+The signed macOS probe supports `--timings --region-check`. It requires a 3840 × 2160 primary display with the centered 256 × 192 physical pixels fully covered by an external green test card throughout the run. It intentionally excludes the probe itself, records two short silent segments in a temporary directory, validates the merged dimensions and duration, and drops the files. Use a dedicated desktop with screen recording access. A successful probe is not evidence of microphone, loopback, or long-recording reliability.

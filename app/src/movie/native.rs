@@ -100,7 +100,7 @@ pub fn open(
     let editable = snap.state != VideoProjectState::Invalid
         && project.edit.annotations.is_empty()
         && project.edit.stickers.is_empty()
-        && project.edit.effects.is_empty();
+        && (cfg!(target_os = "macos") || project.edit.effects.is_empty());
     if !editable {
         ui.set_info("只读工程 · 原始视频含未支持的编辑数据，已停止预览和覆盖".into());
         ui.set_editing(false);
@@ -115,7 +115,15 @@ pub fn open(
         });
     }
     project.validate()?;
-    attach(ui, &source)?;
+    attach(ui, &source, &project)?;
+    ui.set_aspect(a.pixel_width as f32 / a.pixel_height.max(1) as f32);
+    ui.set_native_effects(cfg!(target_os = "macos"));
+    ui.set_fx_tool(0);
+    ui.set_preset(match project.preset {
+        VideoProjectPreset::Original => 0,
+        VideoProjectPreset::Share => 1,
+        VideoProjectPreset::Small => 2,
+    });
     ui.set_watch(1.);
     ui.set_duration(duration as _);
     ui.set_position(project.playhead as _);
@@ -298,7 +306,8 @@ pub fn action(ui: &Library, key: &str) -> Result<()> {
                             && e.revision == revision
                         {
                             e.revision = saved.revision;
-                            e.dirty = e.timeline.project.edit != p.edit;
+                            e.dirty = e.timeline.project.edit != p.edit
+                                || e.timeline.project.preset != p.preset;
                             update(&ui, e);
                             ui.set_info("工程已保存".into());
                         }
@@ -311,7 +320,44 @@ pub fn action(ui: &Library, key: &str) -> Result<()> {
         if matches!(key, "export" | "gif") {
             return export(ui, e, key == "gif");
         }
-        e.timeline.change(key)?;
+        if key == "preset" {
+            e.timeline.project.preset = match ui.get_preset() {
+                1 => VideoProjectPreset::Share,
+                2 => VideoProjectPreset::Small,
+                _ => VideoProjectPreset::Original,
+            };
+            e.dirty = true;
+            update(ui, e);
+            return Ok(());
+        }
+        let old = e.timeline.clone();
+        if key == "apply-effect" {
+            ensure!(cfg!(target_os = "macos"), "预览后端不支持此效果");
+            let p = &e.timeline.project;
+            let seg = &p.edit.segments[e.timeline.index()];
+            e.timeline.effect(
+                ui.get_fx_tool(),
+                [ui.get_fx_x(), ui.get_fx_y(), ui.get_fx_w(), ui.get_fx_h()].map(f64::from),
+                seg.start,
+                seg.end,
+            )?;
+        } else {
+            e.timeline.change(key)?;
+        }
+        if old.project.edit.effects != e.timeline.project.edit.effects {
+            if let Err(err) = attach(ui, &e.source, &e.timeline.project) {
+                e.timeline = old;
+                attach(ui, &e.source, &e.timeline.project)?;
+                return Err(err);
+            }
+            ui.set_info(
+                format!(
+                    "当前工程共 {} 个效果，作用时间按源片段保存",
+                    e.timeline.project.edit.effects.len()
+                )
+                .into(),
+            );
+        }
         e.dirty = true;
         let t = e.timeline.project.playhead;
         unsafe {
@@ -352,7 +398,7 @@ fn export(ui: &Library, e: &Editor, gif: bool) -> Result<()> {
             let (out, w, h, d) = export_video_with_annotations_controlled(
                 &path,
                 &segments,
-                &[],
+                &effect_list(&project),
                 &[],
                 preset,
                 &ctrl,
@@ -409,4 +455,36 @@ fn export(ui: &Library, e: &Editor, gif: bool) -> Result<()> {
         });
     });
     Ok(())
+}
+
+fn effect_list(project: &VideoProject) -> Vec<VideoEffect> {
+    project
+        .edit
+        .effects
+        .iter()
+        .map(|e| VideoEffect {
+            kind: match e.kind {
+                ProjectEffectKind::Zoom => VideoEffectKind::Zoom,
+                ProjectEffectKind::Mask => VideoEffectKind::Mask,
+                ProjectEffectKind::Spotlight => VideoEffectKind::Spotlight,
+                ProjectEffectKind::Frame => VideoEffectKind::Frame,
+                ProjectEffectKind::Fade => VideoEffectKind::Fade,
+            },
+            start: e.start,
+            end: e.end,
+            x: e.x,
+            y: e.y,
+            width: e.width,
+            height: e.height,
+            mask_style: match e.mask_style.unwrap_or(ProjectMaskStyle::Solid) {
+                ProjectMaskStyle::Solid => VideoMaskStyle::Solid,
+                ProjectMaskStyle::Blur => VideoMaskStyle::Blur,
+                ProjectMaskStyle::Pixelate => VideoMaskStyle::Pixelate,
+            },
+            strength: e.strength.unwrap_or(0.5),
+            transition: e.transition.unwrap_or(0.),
+            color: e.color.unwrap_or(0),
+            layer: e.layer.unwrap_or(-1),
+        })
+        .collect()
 }

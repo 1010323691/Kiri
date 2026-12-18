@@ -881,7 +881,7 @@ pub fn check_library() -> anyhow::Result<()> {
         move || {
             let ui = weak.unwrap();
             waited += 1;
-            if waited > 40 {
+            if waited > 120 {
                 panic!("library timeout at {step}: {}", ui.get_info());
             }
             match step {
@@ -896,11 +896,22 @@ pub fn check_library() -> anyhow::Result<()> {
                     ui.invoke_action("play".into());
                     ui.invoke_seek(0.6, true);
                     ui.invoke_action("split".into());
+                    if ui.get_native_effects() {
+                        ui.set_fx_tool(0);
+                        ui.invoke_action("apply-effect".into());
+                        assert!(ui.get_info().contains("1 个效果"));
+                    }
                     ui.invoke_action("draft".into());
                     step = 2;
                 }
                 2 if ui.get_info().as_str() == "工程已保存" => {
                     assert!(ui.get_clip_info().contains("/2"));
+                    ui.invoke_action("export".into());
+                    assert!(ui.get_busy());
+                    step = 14;
+                }
+                14 if !ui.get_busy() && ui.get_rows().row_count() == 5 => {
+                    assert!(ui.get_movie());
                     step = 3;
                 }
                 3 => {

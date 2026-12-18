@@ -14,7 +14,11 @@ impl Drop for Player {
     }
 }
 thread_local! {static PLAYER:RefCell<Option<Player>>=const{RefCell::new(None)};}
-pub(super) fn attach(_ui: &Library, source: &std::path::Path) -> Result<()> {
+pub(super) fn attach(
+    _ui: &Library,
+    source: &std::path::Path,
+    _project: &VideoProject,
+) -> Result<()> {
     gst::init()?;
     let uri = glib::filename_to_uri(source, None)?;
     let sink = gst::ElementFactory::make("glimagesink").build()?;
