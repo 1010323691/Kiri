@@ -64,6 +64,7 @@ pub fn open(overlay: &Overlay) {
         }
     };
     settings::populate(&ui);
+    locale::init(ui.global::<Locale>());
     ui.set_can_video(true);
     let weak = ui.as_weak();
     let shot = overlay.as_weak();

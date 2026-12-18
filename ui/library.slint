@@ -1,4 +1,11 @@
 import { TextEdit, LineEdit, ListView, Slider, CheckBox, ComboBox } from "std-widgets.slint";
+export global Locale {
+    in-out property<int> language;
+    pure callback lookup(int,string)->string;
+    public pure function label(zh:string,en:string)->string {
+        return self.language==0 ? zh : self.language==1 ? en : self.lookup(self.language,en);
+    }
+}
 export struct AssetRow { uid:string, name:string, detail:string, favorite:bool, movie:bool, picked:bool, thumb:image, }
 export component Tool inherits Rectangle {
     in property<string> label;
@@ -15,7 +22,7 @@ export component Tool inherits Rectangle {
     hit:=TouchArea {enabled:root.enabled;mouse-cursor:pointer;clicked=>{root.pressed();}}
 }
 export component Library inherits Window {
-    title:"Kiri Slint   /   素材库";
+    title:Locale.label("Kiri Slint   /   素材库","Kiri Slint / Library");
     preferred-width:1100px;preferred-height:720px;min-width:940px;min-height:560px;
     background:#f5f7fb; default-font-size:14px;
     in property<[AssetRow]> rows;
@@ -72,6 +79,7 @@ export component Library inherits Window {
     callback action(string);
     callback select-asset(string);
     callback toggle-row(int);
+    in-out property<int> language-choice;
     in property<int> picked-count;
     out property<int> first-visible:max(0,floor(-assets.content-y/62px));
     changed first-visible=>{root.action("thumbnails");}
@@ -81,19 +89,19 @@ export component Library inherits Window {
         spacing:12px;padding:16px;
         HorizontalLayout { spacing:8px;height:36px;alignment:start;
             Text {text:"Kiri";font-size:23px;font-weight:800;color:#172f58;width:65px;}
-            for label[i] in ["全部","收藏","图片","视频","GIF","文字","回收站"]: Tool {
+            for label[i] in [Locale.label("全部","All"),Locale.label("收藏","Favorites"),Locale.label("图片","Images"),Locale.label("视频","Videos"),"GIF",Locale.label("文字","Text"),Locale.label("回收站","Trash")]: Tool {
                 label:label;active:i==root.section && !root.settings;
                 pressed=>{root.settings=false;root.section=i;root.action("reload");}
             }
             Rectangle { horizontal-stretch:1; }
-            Tool { label:"导入";pressed=>{root.action("import");} }
-            Tool { label:"设置";active:root.settings;pressed=>{root.settings=!root.settings;root.action("settings");} }
-            Tool { label:"新截图";active:true;pressed=>{root.action("capture");} }
+            Tool { label:Locale.label("导入","Import");pressed=>{root.action("import");} }
+            Tool { label:Locale.label("设置","Settings");active:root.settings;pressed=>{root.settings=!root.settings;root.action("settings");} }
+            Tool { label:Locale.label("新截图","Capture");active:true;pressed=>{root.action("capture");} }
         }
         HorizontalLayout {spacing:14px;
             Rectangle { width:294px;background:white;border-radius:12px;
                 VerticalLayout {padding:10px;spacing:8px;
-                    LineEdit {placeholder-text:"搜索名称、标签或文字";text<=>root.query;edited(_)=>{root.action("search");}}
+                    LineEdit {placeholder-text:Locale.label("搜索名称、标签或文字","Search names, tags or text");text<=>root.query;edited(_)=>{root.action("search");}}
                     assets:=ListView {
                         for asset[i] in root.rows: Rectangle {
                             height:62px; border-radius:8px;
@@ -111,20 +119,20 @@ export component Library inherits Window {
                         }
                     }
                     HorizontalLayout {height:32px;spacing:5px;
-                        Text {text:root.picked-count>0?"选中 "+root.picked-count+" 项":root.rows.length+" 项";color:#64758e;font-size:12px;vertical-alignment:center;horizontal-stretch:1;}
-                        Tool {label:"全选";pressed=>{root.action("batch-all");}}
-                        Tool {label:"清空选择";pressed=>{root.action("batch-none");}}
+                        Text {text:root.picked-count>0?Locale.label("选中 ","Selected ")+root.picked-count+Locale.label(" 项"," items"):root.rows.length+Locale.label(" 项"," items");color:#64758e;font-size:12px;vertical-alignment:center;horizontal-stretch:1;}
+                        Tool {label:Locale.label("全选","Select All");pressed=>{root.action("batch-all");}}
+                        Tool {label:Locale.label("清空选择","Clear");pressed=>{root.action("batch-none");}}
                     }
                     if root.picked-count>0:HorizontalLayout {height:32px;spacing:4px;
-                        if root.section!=6:Tool {label:"收藏";pressed=>{root.action("batch-star");}}
-                        if root.section!=6:Tool {label:"取消收藏";pressed=>{root.action("batch-unstar");}}
-                        Tool {label:"导出";pressed=>{root.action("batch-export");}}
-                        Tool {label:root.section==6?"恢复":"回收";pressed=>{root.action("batch-trash");}}
+                        if root.section!=6:Tool {label:Locale.label("收藏","Favorites");pressed=>{root.action("batch-star");}}
+                        if root.section!=6:Tool {label:Locale.label("取消收藏","Unstar");pressed=>{root.action("batch-unstar");}}
+                        Tool {label:Locale.label("导出","Export");pressed=>{root.action("batch-export");}}
+                        Tool {label:root.section==6?Locale.label("恢复","Restore"):Locale.label("回收","Trash");pressed=>{root.action("batch-trash");}}
                     }
                     if root.picked-count>0:HorizontalLayout {height:32px;spacing:4px;
-                        LineEdit {text<=>root.field;placeholder-text:"批量标签";horizontal-stretch:1;}
-                        Tool {label:"添加";pressed=>{root.action("batch-add");}}
-                        Tool {label:"移除";pressed=>{root.action("batch-remove");}}
+                        LineEdit {text<=>root.field;placeholder-text:Locale.label("批量标签","Batch tag");horizontal-stretch:1;}
+                        Tool {label:Locale.label("添加","Add");pressed=>{root.action("batch-add");}}
+                        Tool {label:Locale.label("移除","Remove");pressed=>{root.action("batch-remove");}}
                     }
                 }
             }
@@ -132,10 +140,10 @@ export component Library inherits Window {
                 VerticalLayout {padding:16px;spacing:12px;
                     HorizontalLayout {height:32px;spacing:6px;
                         Text {text:root.title-text;overflow:elide;horizontal-stretch:1;font-size:16px;font-weight:700;color:#172f58;}
-                        Tool {label:"收藏";enabled:root.uid!="" && root.section!=6;pressed=>{root.action("favorite");}}
-                        Tool {label:"另存为";enabled:root.uid!="";pressed=>{root.action("save-as");}}
-                        Tool {label:root.section==6?"恢复":"移入回收站";enabled:root.uid!="";pressed=>{root.action("trash");}}
-                        if root.section==6: Tool {label:root.confirm-delete?"确认永久删除":"永久删除";enabled:root.uid!="";pressed=>{if root.confirm-delete{root.action("delete");}else{root.confirm-delete=true;}}}
+                        Tool {label:Locale.label("收藏","Favorites");enabled:root.uid!="" && root.section!=6;pressed=>{root.action("favorite");}}
+                        Tool {label:Locale.label("另存为","Save as");enabled:root.uid!="";pressed=>{root.action("save-as");}}
+                        Tool {label:root.section==6?Locale.label("恢复","Restore"):Locale.label("移入回收站","Move to Trash");enabled:root.uid!="";pressed=>{root.action("trash");}}
+                        if root.section==6: Tool {label:root.confirm-delete?Locale.label("确认永久删除","Confirm delete"):Locale.label("永久删除","Delete Permanently");enabled:root.uid!="";pressed=>{if root.confirm-delete{root.action("delete");}else{root.confirm-delete=true;}}}
                     }
                     stage:=Rectangle {background:#172334;clip:true;vertical-stretch:1;
                         Image {width:100%;height:100%;source:root.picture;image-fit:contain;}
@@ -152,45 +160,45 @@ export component Library inherits Window {
                                 }
                             }
                         }
-                        if root.uid=="":Text {text:"截图或导入文件后，在这里预览";color:#b4c3d7;horizontal-alignment:center;vertical-alignment:center;}
+                        if root.uid=="":Text {text:Locale.label("截图或导入文件后，在这里预览","Capture or import a file to preview it here");color:#b4c3d7;horizontal-alignment:center;vertical-alignment:center;}
                     }
                     if root.note!="":Text {text:root.note;overflow:elide;color:#47607e;height:24px;}
                     if root.movie && root.can-video && root.section!=6:VerticalLayout {spacing:7px;
                         if root.native-effects:HorizontalLayout {height:32px;spacing:6px;
-                            ComboBox {width:125px;model:["隐私遮挡","模糊","马赛克","局部放大","聚光","背景","淡入淡出","矩形","箭头","文字","PNG 贴图"];current-index<=>root.fx-tool;}
-                            if root.fx-tool==9:LineEdit {text<=>root.fx-text;placeholder-text:"输入文字后拖出区域";horizontal-stretch:1;}
-                            if root.fx-tool!=9:Text {text:root.fx-tool<5 || root.fx-tool>=7?"在画面中拖出效果区域，应用于当前片段":"应用于当前片段";horizontal-stretch:1;vertical-alignment:center;font-size:12px;color:#455e7a;overflow:elide;}
-                            if root.fx-tool==5 || root.fx-tool==6:Tool {label:"添加";pressed=>{root.action("apply-effect");}}
+                            ComboBox {width:125px;model:[Locale.label("隐私遮挡","Mask"),Locale.label("模糊","Blur"),Locale.label("马赛克","Mosaic"),Locale.label("局部放大","Zoom"),Locale.label("聚光","Spotlight"),Locale.label("背景","Background"),Locale.label("淡入淡出","Fade"),Locale.label("矩形","Rectangle"),Locale.label("箭头","Arrow"),Locale.label("文字","Text"),Locale.label("PNG 贴图","PNG sticker")];current-index<=>root.fx-tool;}
+                            if root.fx-tool==9:LineEdit {text<=>root.fx-text;placeholder-text:Locale.label("输入文字后拖出区域","Type then drag a region");horizontal-stretch:1;}
+                            if root.fx-tool!=9:Text {text:root.fx-tool<5 || root.fx-tool>=7?Locale.label("在画面中拖出效果区域，应用于当前片段","Drag on the preview to mark the current clip"):Locale.label("应用于当前片段","Applies to this clip");horizontal-stretch:1;vertical-alignment:center;font-size:12px;color:#455e7a;overflow:elide;}
+                            if root.fx-tool==5 || root.fx-tool==6:Tool {label:Locale.label("添加","Add");pressed=>{root.action("apply-effect");}}
                         }
                         if root.native-effects && root.layer-names.length>0:HorizontalLayout {height:32px;spacing:4px;
                             ComboBox {horizontal-stretch:1;model:root.layer-names;current-index<=>root.layer-index;}
-                            for item in [{k:"layer-start",t:"设起点"},{k:"layer-end",t:"设终点"},{k:"layer-up",t:"上移"},{k:"layer-down",t:"下移"},{k:"layer-delete",t:"删除层"}]:Tool {label:item.t;pressed=>{root.action(item.k);}}
+                            for item in [{k:"layer-start",t:Locale.label("设起点","Set in")},{k:"layer-end",t:Locale.label("设终点","Set out")},{k:"layer-up",t:Locale.label("上移","Raise")},{k:"layer-down",t:Locale.label("下移","Lower")},{k:"layer-delete",t:Locale.label("删除层","Delete")}]:Tool {label:item.t;pressed=>{root.action(item.k);}}
                         }
                         HorizontalLayout {spacing:6px;height:32px;
-                            Tool {label:root.playing?"暂停":"播放";pressed=>{root.action("play");}}
-                            Tool {label:"观看 "+root.watch+"×";pressed=>{root.action("watch");}}
+                            Tool {label:root.playing?Locale.label("暂停","Pause"):Locale.label("播放","Play");pressed=>{root.action("play");}}
+                            Tool {label:Locale.label("观看 ","Play ")+root.watch+"×";pressed=>{root.action("watch");}}
                             Slider {minimum:0;maximum:max(0.001,root.duration);value:root.position;changed(v)=>{root.seek(v,false);}released(v)=>{root.seek(v,true);}}
-                            Text {text:round(root.position*10)/10+" / "+round(root.duration*10)/10+" 秒";color:#45607c;}
+                            Text {text:round(root.position*10)/10+" / "+round(root.duration*10)/10+Locale.label(" 秒"," s");color:#45607c;}
                         }
                         HorizontalLayout {height:32px;spacing:5px;
-                            for item in [{k:"in",t:"起点"},{k:"out",t:"终点"},{k:"split",t:"切分"},{k:"earlier",t:"前移"},{k:"later",t:"后移"},{k:"remove",t:"移除"},{k:"speed",t:"变速"},{k:"undo",t:"撤销"}]:Tool {label:item.t;enabled:root.editing;pressed=>{root.action(item.k);}}
+                            for item in [{k:"in",t:Locale.label("起点","In")},{k:"out",t:Locale.label("终点","Out")},{k:"split",t:Locale.label("切分","Split")},{k:"earlier",t:Locale.label("前移","Earlier")},{k:"later",t:Locale.label("后移","Later")},{k:"remove",t:Locale.label("移除","Remove")},{k:"speed",t:Locale.label("变速","Speed")},{k:"undo",t:Locale.label("撤销","Undo")}]:Tool {label:item.t;enabled:root.editing;pressed=>{root.action(item.k);}}
                         }
                         HorizontalLayout {height:32px;spacing:5px;
                             Text {text:root.clip-info;color:#455e7a;font-size:12px;overflow:elide;horizontal-stretch:1;}
-                            ComboBox {width:94px;model:["原尺寸","分享","小文件"];current-index<=>root.preset;selected(_)=>{root.action("preset");}}
-                            Tool {label:"保存工程";enabled:root.editing;pressed=>{root.action("draft");}}
-                            Tool {label:"转 GIF";enabled:!root.busy;pressed=>{root.action("gif");}}
-                            Tool {label:root.busy?"取消导出":"导出 MP4";active:true;enabled:root.editing;pressed=>{root.action("export");}}
+                            ComboBox {width:94px;model:[Locale.label("原尺寸","Original"),Locale.label("分享","Share"),Locale.label("小文件","Compact file")];current-index<=>root.preset;selected(_)=>{root.action("preset");}}
+                            Tool {label:Locale.label("保存工程","Save project");enabled:root.editing;pressed=>{root.action("draft");}}
+                            Tool {label:Locale.label("转 GIF","To GIF");enabled:!root.busy;pressed=>{root.action("gif");}}
+                            Tool {label:root.busy?Locale.label("取消导出","Cancel export"):Locale.label("导出 MP4","Export MP4");active:true;enabled:root.editing;pressed=>{root.action("export");}}
                         }
                     }
                     if root.uid!="" && root.section!=6:HorizontalLayout {height:32px;spacing:6px;
-                        LineEdit {text<=>root.field;placeholder-text:"输入名称或标签";horizontal-stretch:1;}
-                        Tool {label:"改名";pressed=>{root.action("rename");}}
-                        Tool {label:"+ 标签";pressed=>{root.action("tag");}}
-                        Tool {label:"− 标签";pressed=>{root.action("untag");}}
-                        if !root.movie:Tool {label:root.recognized?"识别结果":"编辑";pressed=>{root.action(root.recognized?"history":"photo");}}
-                        if !root.movie:Tool {label:"贴图";pressed=>{root.action("pin");}}
-                        if !root.movie:Tool {label:"复制";active:true;pressed=>{root.action("copy");}}
+                        LineEdit {text<=>root.field;placeholder-text:Locale.label("输入名称或标签","Name or tag");horizontal-stretch:1;}
+                        Tool {label:Locale.label("改名","Rename");pressed=>{root.action("rename");}}
+                        Tool {label:Locale.label("+ 标签","+ Tag");pressed=>{root.action("tag");}}
+                        Tool {label:Locale.label("− 标签","− Tag");pressed=>{root.action("untag");}}
+                        if !root.movie:Tool {label:root.recognized?Locale.label("识别结果","Recognized Text"):Locale.label("编辑","Edit");pressed=>{root.action(root.recognized?"history":"photo");}}
+                        if !root.movie:Tool {label:Locale.label("贴图","Pin");pressed=>{root.action("pin");}}
+                        if !root.movie:Tool {label:Locale.label("复制","Copy");active:true;pressed=>{root.action("copy");}}
                     }
                 }
             }
@@ -201,29 +209,32 @@ export component Library inherits Window {
         x:16px;y:64px;width:root.width - 32px;height:root.height - 112px;background:white;border-radius:12px;
         TouchArea {}
         VerticalLayout {padding:24px;spacing:10px;alignment:start;
-            Text {text:"偏好设置";font-size:21px;font-weight:700;color:#142f59;}
-            Text {text:"全局快捷键    ·    留空即可禁用";color:#34496a;}
+            HorizontalLayout {height:34px;
+                Text {text:Locale.label("偏好设置","Preferences");font-size:21px;font-weight:700;color:#142f59;horizontal-stretch:1;}
+                ComboBox {width:184px;model:["简体中文","English","繁體中文","Deutsch","Español","Français","Bahasa Indonesia","Italiano","日本語","한국어","Nederlands","Polski","Português (Brasil)","Русский","ไทย","Türkçe","Українська","Tiếng Việt"];current-index<=>root.language-choice;}
+            }
+            Text {text:Locale.label("全局快捷键    ·    留空即可禁用","Global shortcuts · Leave blank to disable");color:#34496a;}
             HorizontalLayout {spacing:12px;
-                VerticalLayout {spacing:4px;Text {text:"截图";color:#34496a;}LineEdit {text<=>root.shortcut;placeholder-text:"已禁用";}}
-                VerticalLayout {spacing:4px;Text {text:"录屏";color:#34496a;}LineEdit {text<=>root.record-key;placeholder-text:"已禁用";}}
-                VerticalLayout {spacing:4px;Text {text:"文字识别";color:#34496a;}LineEdit {text<=>root.ocr-key;placeholder-text:"已禁用";}}
+                VerticalLayout {spacing:4px;Text {text:Locale.label("截图","Screenshot");color:#34496a;}LineEdit {text<=>root.shortcut;placeholder-text:Locale.label("已禁用","Disabled");}}
+                VerticalLayout {spacing:4px;Text {text:Locale.label("录屏","Record");color:#34496a;}LineEdit {text<=>root.record-key;placeholder-text:Locale.label("已禁用","Disabled");}}
+                VerticalLayout {spacing:4px;Text {text:Locale.label("文字识别","OCR");color:#34496a;}LineEdit {text<=>root.ocr-key;placeholder-text:Locale.label("已禁用","Disabled");}}
             }
             HorizontalLayout {spacing:12px;
-                VerticalLayout {spacing:4px;Text {text:"素材库";color:#34496a;}LineEdit {text<=>root.library-key;placeholder-text:"已禁用";}}
-                VerticalLayout {spacing:4px;Text {text:"暂停 / 继续";color:#34496a;}LineEdit {text<=>root.pause-key;placeholder-text:"已禁用";}}
-                VerticalLayout {spacing:4px;Text {text:"停止录制";color:#34496a;}LineEdit {text<=>root.stop-key;placeholder-text:"已禁用";}}
+                VerticalLayout {spacing:4px;Text {text:Locale.label("素材库","Library");color:#34496a;}LineEdit {text<=>root.library-key;placeholder-text:Locale.label("已禁用","Disabled");}}
+                VerticalLayout {spacing:4px;Text {text:Locale.label("暂停 / 继续","Pause / Resume");color:#34496a;}LineEdit {text<=>root.pause-key;placeholder-text:Locale.label("已禁用","Disabled");}}
+                VerticalLayout {spacing:4px;Text {text:Locale.label("停止录制","Stop Recording");color:#34496a;}LineEdit {text<=>root.stop-key;placeholder-text:Locale.label("已禁用","Disabled");}}
             }
             HorizontalLayout {spacing:12px;alignment:start;
-                CheckBox {text:"复制后自动保存到素材库";checked<=>root.auto-save;}
-                if root.login-ready:Tool {label:root.login-enabled?"关闭登录自启":"开启登录自启";pressed=>{root.action("login");}}
-                if root.login-pending:Tool {label:"前往系统批准";pressed=>{root.action("login-approval");}}
+                CheckBox {text:Locale.label("复制后自动保存到素材库","Save to library after copying");checked<=>root.auto-save;}
+                if root.login-ready:Tool {label:root.login-enabled?Locale.label("关闭登录自启","Disable login launch"):Locale.label("开启登录自启","Start at login");pressed=>{root.action("login");}}
+                if root.login-pending:Tool {label:Locale.label("前往系统批准","Review in Settings");pressed=>{root.action("login-approval");}}
             }
-            Text {text:"素材库位置";color:#34496a;}
+            Text {text:Locale.label("素材库位置","Library Location");color:#34496a;}
             Text {text:root.location;overflow:elide;color:#55708f;}
             HorizontalLayout {spacing:8px;alignment:start;
-                Tool {label:"恢复待入库录屏";pressed=>{root.action("recover");}}
-                Tool {label:"迁移到文件夹";pressed=>{root.action("migrate");}}
-                Tool {label:"保存设置";active:true;pressed=>{root.action("apply");}}
+                Tool {label:Locale.label("恢复待入库录屏","Recover recordings");pressed=>{root.action("recover");}}
+                Tool {label:Locale.label("迁移到文件夹","Move library");pressed=>{root.action("migrate");}}
+                Tool {label:Locale.label("保存设置","Save settings");active:true;pressed=>{root.action("apply");}}
             }
         }
     }
@@ -245,7 +256,7 @@ export component SessionPanel inherits Window {
     in-out property<bool> cursor:true;
     in-out property<bool> gif;
     callback command(string);
-    title:root.scrolling ? "Kiri  /  滚动截图" : "Kiri  /  区域录制";
+    title:root.scrolling ? Locale.label("Kiri  /  滚动截图","Kiri / Scrolling capture") : Locale.label("Kiri  /  区域录制","Kiri / Record region");
     always-on-top:true;
     background:#f5f7fb;
     width:root.click-supported && !root.scrolling ? 520px : 424px; height:root.scrolling || !root.started ? 136px : 98px;
@@ -253,23 +264,23 @@ export component SessionPanel inherits Window {
         Text {text:root.status;color:#142f59;font-size:14px;font-weight:600;overflow:elide;}
         if root.scrolling:Image {height:34px;source:root.preview;image-fit:contain;}
         if !root.started && !root.scrolling:HorizontalLayout {spacing:8px;
-            CheckBox {text:"系统音频";enabled:!root.gif;checked<=>root.system;}
-            CheckBox {text:"麦克风";enabled:!root.gif;checked<=>root.mic;}
-            CheckBox {text:"指针";checked<=>root.cursor;}
-            if root.click-supported:CheckBox {text:"点击高亮";checked<=>root.clicks;}
+            CheckBox {text:Locale.label("系统音频","System audio");enabled:!root.gif;checked<=>root.system;}
+            CheckBox {text:Locale.label("麦克风","Microphone");enabled:!root.gif;checked<=>root.mic;}
+            CheckBox {text:Locale.label("指针","Cursor");checked<=>root.cursor;}
+            if root.click-supported:CheckBox {text:Locale.label("点击高亮","Click highlight");checked<=>root.clicks;}
             CheckBox {text:"GIF";checked<=>root.gif;}
         }
         HorizontalLayout {alignment:end;spacing:8px;
-            if !root.started || root.scrolling || root.countdown:Tool {label:"取消";pressed=>{root.command("cancel");}}
-            if root.started:Tool {label:root.paused ? "继续" : "暂停";enabled:!root.busy;pressed=>{root.command("pause");}}
-            Tool {label:!root.started ? "开始录制" : root.scrolling ? "复制长图" : "停止并保存";active:true;enabled:!root.busy && (!root.scrolling || root.valid);pressed=>{root.command(root.started ? "finish" : "start");}}
+            if !root.started || root.scrolling || root.countdown:Tool {label:Locale.label("取消","Cancel");pressed=>{root.command("cancel");}}
+            if root.started:Tool {label:root.paused ? Locale.label("继续","Resume") : Locale.label("暂停","Pause");enabled:!root.busy;pressed=>{root.command("pause");}}
+            Tool {label:!root.started ? Locale.label("开始录制","Start Recording") : root.scrolling ? Locale.label("复制长图","Copy image") : Locale.label("停止并保存","Stop and save");active:true;enabled:!root.busy && (!root.scrolling || root.valid);pressed=>{root.command(root.started ? "finish" : "start");}}
         }
     }
 }
 
 export component Photo inherits Window {
     in property<bool> copy-mode;
-    title:root.copy-mode?"Kiri Slint   /   编辑贴图副本":"Kiri Slint   /   图片编辑";
+    title:root.copy-mode?Locale.label("Kiri Slint   /   编辑贴图副本","Kiri Slint / Edit pin copy"):Locale.label("Kiri Slint   /   图片编辑","Kiri Slint / Image editor");
     preferred-width:980px;preferred-height:700px;min-width:800px;min-height:440px;
     background:#f5f7fb;
     in property<image> picture;
@@ -287,22 +298,22 @@ export component Photo inherits Window {
     callback draw(int,float,float);
     VerticalLayout {padding:14px;spacing:10px;
         HorizontalLayout {height:32px;spacing:5px;
-            for label[i] in ["矩形","箭头","直线","画笔","马赛克","模糊","文字","裁剪","序号","水印"]:Tool {
+            for label[i] in [Locale.label("矩形","Rectangle"),Locale.label("箭头","Arrow"),Locale.label("直线","Line"),Locale.label("画笔","Pen"),Locale.label("马赛克","Mosaic"),Locale.label("模糊","Blur"),Locale.label("文字","Text"),Locale.label("裁剪","Crop"),Locale.label("序号","Number"),Locale.label("水印","Watermark")]:Tool {
                 label:label;active:root.tool==i;enabled:!root.busy && (i!=7 || root.can-crop);
                 pressed=>{root.tool=i;}
             }
             Rectangle {horizontal-stretch:1;}
-            Tool {label:"撤销";enabled:!root.busy;pressed=>{root.action("undo");}}
-            Tool {label:"重做";enabled:!root.busy;pressed=>{root.action("redo");}}
-            Tool {label:root.copy-mode?"另存副本":"保存";active:true;enabled:!root.busy;pressed=>{root.action("save");}}
+            Tool {label:Locale.label("撤销","Undo");enabled:!root.busy;pressed=>{root.action("undo");}}
+            Tool {label:Locale.label("重做","Redo");enabled:!root.busy;pressed=>{root.action("redo");}}
+            Tool {label:root.copy-mode?Locale.label("另存副本","Save copy"):Locale.label("保存","Save");active:true;enabled:!root.busy;pressed=>{root.action("save");}}
         }
         if root.old-names.length>0:HorizontalLayout {height:32px;spacing:6px;
             ComboBox {width:215px;model:root.old-names;current-index<=>root.old-index;}
-            LineEdit {text<=>root.replacement;placeholder-text:"替换图层文字";horizontal-stretch:1;}
-            Tool {label:"替换文字";enabled:!root.busy;pressed=>{root.action("rewrite-old");}}
-            Tool {label:"删除图层";enabled:!root.busy;pressed=>{root.action("remove-old");}}
+            LineEdit {text<=>root.replacement;placeholder-text:Locale.label("替换图层文字","Replace layer text");horizontal-stretch:1;}
+            Tool {label:Locale.label("替换文字","Replace");enabled:!root.busy;pressed=>{root.action("rewrite-old");}}
+            Tool {label:Locale.label("删除图层","Delete layer");enabled:!root.busy;pressed=>{root.action("remove-old");}}
         }
-        if root.tool==6 || root.tool==8 || root.tool==9:LineEdit {text<=>root.content;placeholder-text:"输入文字，再拖出文字区域";}
+        if root.tool==6 || root.tool==8 || root.tool==9:LineEdit {text<=>root.content;placeholder-text:Locale.label("输入文字，再拖出文字区域","Enter text, then drag a text box");}
         stage:=Rectangle {background:#172334;clip:true;vertical-stretch:1;
             view:=Flickable {
                 width:100%;height:100%;interactive:false;
@@ -339,14 +350,14 @@ export component Photo inherits Window {
         HorizontalLayout {height:32px;spacing:8px;
             Text {text:root.info;color:#395274;horizontal-stretch:1;overflow:elide;vertical-alignment:center;}
             Tool {label:"−";pressed=>{root.zoom=max(1,root.zoom/1.25);view.content-x=0px;view.content-y=0px;}}
-            Tool {label:"适应窗口";pressed=>{root.zoom=1;view.content-x=0px;view.content-y=0px;}}
+            Tool {label:Locale.label("适应窗口","Fit image");pressed=>{root.zoom=1;view.content-x=0px;view.content-y=0px;}}
             Tool {label:"+";pressed=>{root.zoom=min(6,root.zoom*1.25);}}
         }
     }
 }
 
 export component Recognition inherits Window {
-    title:root.qr?"Kiri Slint   /   二维码":"Kiri Slint   /   文字识别";
+    title:root.qr?Locale.label("Kiri Slint   /   二维码","Kiri Slint / QR code"):Locale.label("Kiri Slint   /   文字识别","Kiri Slint / OCR");
     preferred-width:620px;preferred-height:440px;min-width:480px;min-height:300px;
     background:#f5f7fb;
     in property<bool> qr;
@@ -366,15 +377,15 @@ export component Recognition inherits Window {
     VerticalLayout {padding:16px;spacing:12px;
         HorizontalLayout {spacing:6px;height:32px;
             Text{text:root.caption;color:#172f58;vertical-alignment:center;font-size:16px;font-weight:600;horizontal-stretch:1;overflow:elide;}
-            if root.total>1: Tool {label:"上一条";pressed=>{root.action("prev");}}
-            if root.total>1: Tool {label:"下一条";pressed=>{root.action("next");}}
+            if root.total>1: Tool {label:Locale.label("上一条","Previous");pressed=>{root.action("prev");}}
+            if root.total>1: Tool {label:Locale.label("下一条","Next");pressed=>{root.action("next");}}
         }
         if root.show-remote && !root.history && !root.qr:VerticalLayout {spacing:6px;
-            LineEdit {text<=>root.endpoint;placeholder-text:"完整接口地址，例如 https://example.org/v1/chat/completions";}
+            LineEdit {text<=>root.endpoint;placeholder-text:Locale.label("完整接口地址，例如 https://example.org/v1/chat/completions","Full endpoint, e.g. https://example.org/v1/chat/completions");}
             HorizontalLayout {spacing:6px;
-                LineEdit {text<=>root.model-name;placeholder-text:"模型名称";}
-                LineEdit {text<=>root.api-key;input-type:password;placeholder-text:"API 密钥（不保存）";}
-                Tool {label:"核对发送内容";enabled:!root.pending;pressed=>{root.action("remote");}}
+                LineEdit {text<=>root.model-name;placeholder-text:Locale.label("模型名称","Model");}
+                LineEdit {text<=>root.api-key;input-type:password;placeholder-text:Locale.label("API 密钥（不保存）","API key (not saved)");}
+                Tool {label:Locale.label("核对发送内容","Review request");enabled:!root.pending;pressed=>{root.action("remote");}}
             }
         }
         Rectangle {vertical-stretch:1;background:white;border-radius:8px;clip:true;
@@ -382,11 +393,11 @@ export component Recognition inherits Window {
         }
         Text {text:root.status;overflow:elide;color:#526987;height:20px;}
         HorizontalLayout {alignment:end;spacing:8px;
-            if !root.history && !root.qr:Tool {label:"远程识别";active:root.show-remote;enabled:!root.pending;pressed=>{root.show-remote=!root.show-remote;root.api-key="";}}
-            if !root.history:Tool {label:"重新框选";enabled:!root.pending;pressed=>{root.action("again");}}
-            if root.can-open:Tool {label:"打开链接";pressed=>{root.action("link");}}
-            if !root.history:Tool {label:"保存到历史";enabled:!root.pending && root.result!="";pressed=>{root.action("save");}}
-            Tool {label:"复制";active:true;enabled:root.result!="";pressed=>{root.action("copy");}}
+            if !root.history && !root.qr:Tool {label:Locale.label("远程识别","Remote OCR");active:root.show-remote;enabled:!root.pending;pressed=>{root.show-remote=!root.show-remote;root.api-key="";}}
+            if !root.history:Tool {label:Locale.label("重新框选","Reselect");enabled:!root.pending;pressed=>{root.action("again");}}
+            if root.can-open:Tool {label:Locale.label("打开链接","Open Link");pressed=>{root.action("link");}}
+            if !root.history:Tool {label:Locale.label("保存到历史","Save history");enabled:!root.pending && root.result!="";pressed=>{root.action("save");}}
+            Tool {label:Locale.label("复制","Copy");active:true;enabled:root.result!="";pressed=>{root.action("copy");}}
         }
     }
 }

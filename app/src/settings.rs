@@ -142,6 +142,7 @@ pub fn install(root: &Path, ui: &Overlay) -> Result<()> {
         }
         Err(e) => return Err(e.into()),
     };
+    locale::load(ui, doc["nativeLanguage"].as_str().unwrap_or("zh-Hans"));
     let legacy = fs::read_to_string(dir.join("capture-shortcut.txt")).ok();
     let bindings = configured(
         &doc,
@@ -209,6 +210,7 @@ pub fn recording(enabled: bool) {
     }
 }
 pub fn populate(ui: &Library) {
+    ui.set_language_choice(locale::current());
     let [a, b, c, d, e, f] = KEYS
         .with_borrow(|s| s.as_ref().map(|k| k.bindings).unwrap_or_default())
         .map(|h| slint::SharedString::from(h.map(HotKey::into_string).unwrap_or_default()));
@@ -240,6 +242,7 @@ pub fn apply(ui: &Library) -> Result<()> {
             doc["bindings"][NAMES[i]] = serde_json::json!(key.map(HotKey::into_string));
         }
         doc["nativeAutoSave"] = save.into();
+        doc["nativeLanguage"] = locale::code(ui.get_language_choice()).into();
         let mut temp = tempfile::NamedTempFile::new_in(k.file.parent().unwrap())?;
         temp.write_all(&serde_json::to_vec_pretty(&doc)?)?;
         temp.as_file().sync_all()?;
@@ -252,6 +255,7 @@ pub fn apply(ui: &Library) -> Result<()> {
         k.bindings = new;
         k.document = doc;
         AUTO_SAVE.store(save, Ordering::Release);
+        locale::set(ui.get_language_choice());
         Ok(())
     })
 }

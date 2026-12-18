@@ -5,6 +5,7 @@ mod macos;
 slint::include_modules!();
 mod commands;
 mod library;
+mod locale;
 mod movie;
 mod photo;
 mod pin;
@@ -180,7 +181,10 @@ fn receive(ui: &Overlay, reply: Reply) {
             }
             ui.set_frame(image);
             ui.set_tool("move".into());
-            ui.set_status("拖动框选   ·   Esc 取消".into());
+            ui.set_status(locale::translate(
+                "拖动框选   ·   Esc 取消",
+                "Drag to select · Esc to cancel",
+            ));
             ui.window()
                 .set_size(slint::PhysicalSize::new(size.width, size.height));
             #[cfg(target_os = "macos")]
@@ -728,6 +732,7 @@ fn action(ui: &Overlay, key: &str) {
     }
 }
 fn bind(ui: &Overlay) {
+    locale::init(ui.global::<Locale>());
     let weak = ui.as_weak();
     ui.window().on_close_requested(move || {
         if let Some(ui) = weak.upgrade() {
@@ -980,6 +985,11 @@ pub fn check_library() -> anyhow::Result<()> {
     let root_ui = initialize(root)?;
     library::open(&root_ui);
     let lib = library::current().unwrap();
+    locale::set(1);
+    assert_eq!(lib.global::<Locale>().get_language(), 1);
+    locale::set(8);
+    assert_eq!(locale::translate("复制", "Copy").as_str(), "コピー");
+    locale::set(0);
     let weak = lib.as_weak();
     let timer = slint::Timer::default();
     let mut step = 0;

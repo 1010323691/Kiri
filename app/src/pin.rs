@@ -3,6 +3,7 @@ use std::cell::Cell;
 // Pins own only the rendered crop. Never retain a capture or its GPU texture.
 pub fn show(data: image::RgbaImage) -> Result<(), slint::PlatformError> {
     let pin = Pin::new()?;
+    locale::init(pin.global::<Locale>());
     let (width, height) = data.dimensions();
     pin.set_picture(slint::Image::from_rgba8(
         slint::SharedPixelBuffer::clone_from_slice(data.as_raw(), width, height),

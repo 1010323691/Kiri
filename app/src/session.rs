@@ -87,6 +87,7 @@ pub fn open(mut rect: PxRect, bounds: Target, scroll: bool) -> Result<()> {
         rect.h &= !1;
     }
     let panel = SessionPanel::new()?;
+    locale::init(panel.global::<Locale>());
     panel.set_click_supported(cfg!(target_os = "macos"));
     panel.set_scrolling(scroll);
     panel.set_started(scroll);

@@ -252,6 +252,7 @@ fn show(mut sheet: Sheet) -> Result<()> {
         return Ok(());
     }
     let ui = Photo::new()?;
+    locale::init(ui.global::<Locale>());
     ui.set_copy_mode(sheet.id.is_none());
     let weak = ui.as_weak();
     ui.on_action(move |key| {

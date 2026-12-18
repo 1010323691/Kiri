@@ -17,7 +17,7 @@ The Metal roundtrip uses a generated image and a disposable library. It never re
 
 The `mac-bundle` development app needs a new directory path in `KIRI_DEV_LIBRARY`. Its development shortcut is Control + Option + K. Use the stable local certificate fingerprint in `KIRI_SIGNING_IDENTITY`. Do not distribute the diagnostic bundle or replace the installed app.
 
-`cargo xtask mac-probe` produces a separate signed timing harness. Install via `scripts/install-app.sh` with the printed absolute path as `KIRI_BUILD_APP` and an isolated absolute `KIRI_INSTALL_PATH`. Run the installed diagnostic executable with `--timings` on a dedicated interactive desktop. It temporarily covers the primary display and uses real screen capture. Esc ends the run. It records timestamps and selection geometry signatures only. Direct stdout to `RUN.csv` and stderr to `RUN.log`.
+`cargo xtask mac-probe` produces a separate signed timing harness. Install via `scripts/install-app.sh` with the printed absolute path as `KIRI_BUILD_APP` and an isolated absolute `KIRI_INSTALL_PATH`. Run the installed diagnostic executable with `--timings` on a dedicated interactive desktop. It temporarily covers the display containing the pointer and uses real screen capture. Esc ends the run. It records timestamps and selection geometry signatures only. Direct stdout to `RUN.csv` and stderr to `RUN.log`.
 
 - `--timings` runs a short smoke test.
 - `--timings --drag` runs three 30.25 second drag trials. It generates pointer updates internally using a bounded queue and the application input callback.
@@ -57,7 +57,7 @@ cargo run --release --locked --example library_check --features probe -- /absolu
 cargo check --locked --target x86_64-pc-windows-msvc -p kiri-desktop --tests
 ```
 
-The video check needs a disposable, decodable MP4 longer than one second on macOS. It exercises playback, seeking, splitting, a privacy mask and saving the project. Both variants exercise search, photo cropping, favorite, trash and restore through Slint callbacks. The harness does not operate on the installed app. All synthetic sources are confined to tests or explicit examples.
+The video check needs a disposable, decodable MP4 longer than one second on macOS. It exercises playback, seeking, splitting, a privacy mask, arrow and text layers, changing layer priority, saving the project and exporting a new MP4 into the temporary library. Both variants exercise search, photo cropping, favorite, trash and restore through Slint callbacks. The harness does not operate on the installed app. All synthetic sources are confined to tests or explicit examples.
 
 For a second launch, run the same installed executable with the same test environment and exactly one of the following arguments.
 
@@ -79,3 +79,13 @@ The single-instance test uses a private per-launch directory and a filesystem wa
 Set the local certificate fingerprint in `KIRI_SIGNING_IDENTITY` on macOS. Run `cargo xtask package --offline` on a host with prepared OCR models. Omit `--offline` to allow retrieval of missing pinned OCR resources. Cargo dependency resolution is controlled separately by Cargo. The package command builds for the current host and writes an isolated directory in `target/packages`. Run `shasum -a 256 -c SHA256SUMS` there. macOS uses codesign and hdiutil, Windows uses NSIS makensis, and Linux uses dpkg-deb. Packaging does not install, upload, notarize, or attest to an interactive display test.
 
 The signed macOS probe supports `--timings --region-check`. It requires a 3840 × 2160 primary display with the centered 256 × 192 physical pixels fully covered by an external green test card throughout the run. It intentionally excludes the probe itself, records two short silent segments in a temporary directory, validates the merged dimensions and duration, and drops the files. Use a dedicated desktop with screen recording access. A successful probe is not evidence of microphone, loopback, or long-recording reliability.
+
+## Mac regression checklist
+
+- Run the signed capture probe on an idle desktop. A short run has three samples. Use the warm and drag modes for percentile and sustained frame-rate claims.
+- Test a secondary display above and to the left of the main display. Move the cursor to the other display immediately after invoking capture. The frame, overlay, scroll area and recording region should stay on the original display. Change its scale before starting a recording and check that the invalid selection is rejected.
+- In the synthetic roundtrip, verify that the next session starts without marks. Click the injected 1500 × 900 window and change its size to 640 × 480. The synthetic test exercises selection geometry independently of the WindowServer query.
+- Test editing an existing screenshot in a temporary library. Remove individual layers, undo and redo, replace text, then save. Removing the last layer should restore clean pixels. For pins, C copies the sampled color, E edits a copy, and the arrow keys adjust opacity.
+- Select several items and export twice to the same temporary folder. Confirm that existing files keep their contents. Check the visible thumbnails after changing the search text or library.
+- Remote recognition always starts with local OCR. Confirm that cancelling the disclosure sends nothing. Test network behavior with a local mock and synthetic data only. Check that the endpoint origin, model name, width, height and PNG byte count match the request.
+- In Settings, switch between Simplified Chinese, English and Japanese. Reopen the library to check the language preference. Untranslated controls fall back to English. Some Rust status messages remain Chinese.

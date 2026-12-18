@@ -219,8 +219,13 @@ void kiri_reveal(void *rawView) {
 - (void)invoke:(NSMenuItem *)sender { self.action((int)sender.tag); }
 @end
 
+static KiriMenu *owner;
+void kiri_menu_title(int index,const char *title) {
+    if (index<0 || index>=owner.item.menu.numberOfItems || !title) return;
+    NSString *label=[NSString stringWithUTF8String:title];
+    if (label) [owner.item.menu itemAtIndex:index].title=label;
+}
 void kiri_tray(void (*callback)(int)) {
-    static KiriMenu *owner;
     owner = [KiriMenu new];
     owner.action = callback;
     owner.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];

@@ -136,6 +136,7 @@ pub fn tray(ui: &super::Overlay) {
     }
     TRAY_UI.with_borrow_mut(|slot| *slot = Some(ui.as_weak()));
     unsafe { kiri_tray(event) }
+    localize_menu();
 }
 
 pub fn window_bounds(display: u32, (w, h): (i32, i32)) -> Vec<super::PxRect> {
@@ -149,4 +150,28 @@ pub fn window_bounds(display: u32, (w, h): (i32, i32)) -> Vec<super::PxRect> {
         .take(n)
         .map(|[x, y, w, h]| super::PxRect::new(x, y, w, h))
         .collect()
+}
+
+pub fn localize_menu() {
+    unsafe extern "C" {
+        fn kiri_menu_title(index: i32, title: *const std::ffi::c_char);
+    }
+    for (index, (zh, en)) in [
+        ("打开素材库", "Open Library"),
+        ("截图", "Screenshot"),
+        ("暂停 / 继续", "Pause / Resume"),
+        ("结束并保存", "Stop and save"),
+        ("取消长图", "Cancel scrolling capture"),
+        ("退出 Kiri Slint", "Quit Kiri Slint"),
+        ("录屏", "Record"),
+        ("文字识别", "Text Recognition"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = super::locale::translate(zh, en);
+        if let Ok(s) = std::ffi::CString::new(text.as_str()) {
+            unsafe { kiri_menu_title(index as i32, s.as_ptr()) }
+        }
+    }
 }

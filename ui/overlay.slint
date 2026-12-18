@@ -1,3 +1,5 @@
+import { Locale } from "library.slint";
+export { Locale }
 import { LineEdit } from "std-widgets.slint";
 export { Library, AssetRow, SessionPanel, Photo, Recognition } from "library.slint";
 component Stroke inherits Path {
@@ -144,12 +146,12 @@ export component Overlay inherits Window {
         x:clamp(root.a + root.c - self.width, 6px, max(6px,root.width - self.width - 6px));
         y:root.b + root.d + 52px <= root.height ? root.b + root.d + 8px : max(6px, root.b - 48px);
         background:#151c28; border-radius:10px;
-        for item[i] in [{key:"move",label:"调整"},{key:"rect",label:"矩形"},{key:"line",label:"直线"},{key:"arrow",label:"箭头"},{key:"ink",label:"画笔"},{key:"text",label:"文字"},{key:"mosaic",label:"马赛克"},{key:"blur",label:"模糊"},{key:"undo",label:"撤销"},{key:"redo",label:"重做"},{key:"ocr",label:"OCR"},{key:"qr",label:"扫码"},{key:"pin",label:"贴图"},{key:"record",label:"录屏"},{key:"scroll",label:"长图"},{key:"size",label:"尺寸"},{key:"callout",label:"序号"},{key:"watermark",label:"水印"},{key:"cancel",label:"取消"},{key:"done",label:"复制"}]: Rectangle {
+        for item[i] in [{key:"move",label:Locale.label("调整","Move")},{key:"rect",label:Locale.label("矩形","Rectangle")},{key:"line",label:Locale.label("直线","Line")},{key:"arrow",label:Locale.label("箭头","Arrow")},{key:"ink",label:Locale.label("画笔","Pen")},{key:"text",label:Locale.label("文字","Text")},{key:"mosaic",label:Locale.label("马赛克","Mosaic")},{key:"blur",label:Locale.label("模糊","Blur")},{key:"undo",label:Locale.label("撤销","Undo")},{key:"redo",label:Locale.label("重做","Redo")},{key:"ocr",label:"OCR"},{key:"qr",label:Locale.label("扫码","QR")},{key:"pin",label:Locale.label("贴图","Pin")},{key:"record",label:Locale.label("录屏","Record")},{key:"scroll",label:Locale.label("长图","Scroll")},{key:"size",label:Locale.label("尺寸","Size")},{key:"callout",label:Locale.label("序号","Number")},{key:"watermark",label:Locale.label("水印","Watermark")},{key:"cancel",label:Locale.label("取消","Cancel")},{key:"done",label:Locale.label("复制","Copy")}]: Rectangle {
             visible:root.sessions || (i!=13 && i!=14);
             property<length> pitch:(bar.width - 5px) / (root.sessions ? 20 : 18);
             x:4px+(root.sessions || i<13 ? i : i - 2)*self.pitch; y:4px; width:self.pitch - 3px; height:32px; border-radius:6px;
             background:item.key=="done" ? #146ad6 : root.tool==item.key ? #38516d : hit.has-hover ? #303c4e : transparent;
-            Text {text:item.label;color:white;font-size:13px;horizontal-alignment:center;vertical-alignment:center;}
+            Text {text:item.label;color:white;font-size:Locale.language==0 ? 13px : 11px;overflow:elide;horizontal-alignment:center;vertical-alignment:center;}
             hit := TouchArea {clicked=>{root.action(item.key);}}
         }
     }
@@ -163,7 +165,7 @@ export component Overlay inherits Window {
                 Text {text:"×";vertical-alignment:center;color:#172334;}
                 LineEdit {text<=>root.height-text;input-type:number;accepted=>{root.action("resize");}}
                 Rectangle {width:70px;border-radius:6px;background:#146ad6;
-                    Text {text:"应用";color:white;horizontal-alignment:center;vertical-alignment:center;}
+                    Text {text:Locale.label("应用","Apply");color:white;horizontal-alignment:center;vertical-alignment:center;}
                     TouchArea {clicked=>{root.action("resize");}}
                 }
             }
@@ -190,7 +192,7 @@ export component Overlay inherits Window {
             x:clamp(root.tx*1px,4px,root.width - 152px);
             y:root.ty*1px + root.th*1px + 38px<root.height ? (root.ty+root.th)*1px + 4px : max(0px,root.ty*1px - 38px);
             width:148px;height:34px;background:#151c28;border-radius:6px;
-            for item[i] in ["取消","应用文字"]:Rectangle {
+            for item[i] in [Locale.label("取消","Cancel"),Locale.label("应用文字","Apply text")]:Rectangle {
                 x:4px + i*72px;y:3px;width:68px;height:28px;border-radius:4px;background:i==1 ? #146ad6 : transparent;
                 Text{text:item;font-size:13px;color:white;horizontal-alignment:center;vertical-alignment:center;}
                 TouchArea{clicked=>{root.action(i==1 ? "apply-text" : "drop-text");}}
@@ -237,7 +239,7 @@ export component Pin inherits Window {
         width:100%;height:100%;border-width:1px;border-color:#56c4ff;
         if root.width>190px && root.height>70px:Rectangle {
             x:4px;y:root.height - 28px;width:min(280px,root.width - 8px);height:24px;border-radius:5px;background:#121b2ada;
-            Text {text:root.color-hex+"  C 取色   E 编辑   ↑↓ 透明度";font-size:12px;color:white;horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
+            Text {text:root.color-hex+Locale.label("  C 取色   E 编辑   ↑↓ 透明度","  C Color  E Edit  ↑↓ Opacity");font-size:12px;color:white;horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
         }
     }
 }

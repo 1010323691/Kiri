@@ -97,6 +97,7 @@ pub fn history(text: String, qr: bool) -> Result<()> {
 }
 pub fn show(report: Report, overlay: Option<slint::Weak<Overlay>>) -> Result<()> {
     let ui = Recognition::new()?;
+    locale::init(ui.global::<Locale>());
     ui.set_history(overlay.is_none());
     let report = Arc::new(report);
     report.present(&ui, 0);
