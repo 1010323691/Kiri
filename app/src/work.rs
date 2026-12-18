@@ -228,6 +228,14 @@ pub fn spawn(ui: slint::Weak<Overlay>, device: wgpu::Device, root: std::path::Pa
                             }
                             let ctx = context.as_mut().unwrap();
                             let asset = export.persist(ctx.library_mut()?)?;
+                            let id = asset.id;
+                            let thumb = image::DynamicImage::ImageRgba8(export.rendered)
+                                .thumbnail(184, 184)
+                                .into_rgba8();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                let _ =
+                                    feedback::saved(id, thumb, format!("{} × {}", rect.w, rect.h));
+                            });
                             if settings::INDEX.load(Ordering::Acquire) {
                                 recognition::index(ctx, &asset);
                             }

@@ -34,9 +34,13 @@ pub fn schedule(ui: &Library) {
                 };
                 let rows = ui.get_rows();
                 let first = ui.get_first_visible().max(0) as usize;
-                let count = (ui.window().size().height as f32 / ui.window().scale_factor() / 62.)
-                    .ceil() as usize;
-                let range = first.saturating_sub(2)..(first + count + 2).min(rows.row_count());
+                let cols = ui.get_columns().max(1) as usize;
+                let count = (ui.window().size().height as f32
+                    / ui.window().scale_factor()
+                    / ui.get_pitch().max(1.))
+                .ceil() as usize;
+                let range =
+                    first.saturating_sub(cols)..(first + (count + 2) * cols).min(rows.row_count());
                 for i in VISIBLE.replace(range.clone()) {
                     if !range.contains(&i)
                         && let Some(mut r) = rows.row_data(i)
@@ -116,15 +120,17 @@ fn thumbnail(path: &Path, video: bool) -> Result<image::RgbaImage> {
     if video {
         #[cfg(target_os = "macos")]
         return Ok(
-            image::load_from_memory(&kiri_desktop::macos_media::video_first_frame_png(path, 96)?)?
-                .into_rgba8(),
+            image::load_from_memory(&kiri_desktop::macos_media::video_first_frame_png(
+                path, 512,
+            )?)?
+            .into_rgba8(),
         );
         #[cfg(not(target_os = "macos"))]
         bail!("无法读取缩略图")
     }
     let (w, h) = image::image_dimensions(path)?;
     ensure!(w as u64 * h as u64 <= 33554432, "缩略图尺寸超限");
-    Ok(image::open(path)?.thumbnail(96, 96).into_rgba8())
+    Ok(image::open(path)?.thumbnail(512, 308).into_rgba8())
 }
 pub fn batch(ui: &Library, key: &str) -> Result<()> {
     let rows = ui.get_rows();
@@ -157,12 +163,11 @@ pub fn batch(ui: &Library, key: &str) -> Result<()> {
     } else {
         None
     };
-    if key == "batch-trash" && ids.iter().any(|id| id.to_string() == ui.get_uid().as_str()) {
-        if !movie::can_leave() {
-            return Ok(());
-        }
-        movie::close();
-        ui.set_uid("".into());
+    if key == "batch-trash"
+        && viewer().is_some_and(|v| ids.iter().any(|id| id.to_string() == v.get_uid().as_str()))
+        && !close_view()
+    {
+        return Ok(());
     }
     let weak = ui.as_weak();
     send(move |ctx| {
@@ -229,7 +234,7 @@ fn batch_export_never_overwrites() -> Result<()> {
     for i in 0..2 {
         let f = tmp.path().join(format!("img{i}.png"));
         image::RgbaImage::new(128, 64).save(&f)?;
-        assert_eq!(thumbnail(&f, false)?.dimensions(), (96, 48));
+        assert_eq!(thumbnail(&f, false)?.dimensions(), (512, 256));
         ids.push(import_one(&mut lib, &f)?.id);
     }
     let dir = tmp.path().join("out");
@@ -237,4 +242,33 @@ fn batch_export_never_overwrites() -> Result<()> {
     assert_eq!(export(&lib, &ids, &dir)?, (2, 0));
     assert_eq!(export(&lib, &ids, &dir)?, (0, 2));
     Ok(())
+}
+
+// The band and the tile origins are both relative to Flickable content.
+pub fn band(ui: &Library, x: f32, y: f32, end_x: f32, end_y: f32, stride: f32) {
+    if (x - end_x).hypot(y - end_y) < 5. || stride <= 16. {
+        return;
+    }
+    let pitch = ui.get_pitch();
+    let rows = ui.get_rows();
+    let start = ui.invoke_locate_row(y.min(end_y)) as usize;
+    for i in start..rows.row_count() {
+        let Some(row) = rows.row_data(i) else { break };
+        let left = 24. + row.column as f32 * stride;
+        let top = row.top;
+        if top > y.max(end_y) {
+            break;
+        }
+        if left <= x.max(end_x)
+            && left + stride - 16. >= x.min(end_x)
+            && top <= y.max(end_y)
+            && top + pitch - 16. >= y.min(end_y)
+            && rows.row_data(i).is_some_and(|r| !r.picked)
+        {
+            toggle(ui, i);
+        }
+    }
+    if ui.get_picked_count() > 0 {
+        ui.set_choosing(true);
+    }
 }

@@ -1,0 +1,69 @@
+export component Glyph inherits Rectangle {
+    in property<image> icon;
+    in property<string> hint;
+    in property<bool> active;
+    in property<bool> primary;
+    in property<bool> light;
+    in property<bool> enabled:true;
+    in property<length> size:16px;
+    out property<bool> hovered:tap.has-hover;
+    callback trigger();
+    accessible-role:button;
+    accessible-label:hint;
+    accessible-action-default=>{if enabled {root.trigger();}}
+    width:32px;height:32px;border-radius:10px;
+    background:active||primary ? (light?#111:white) : tap.has-hover && enabled ? (light?#0001:#ffffff20) : transparent;
+    border-width:tap.has-hover && enabled ? 1px : 0px;border-color:light?#0002:#fff2;
+    opacity:!enabled ? 0.35 : tap.pressed ? 0.65 : active && tap.has-hover ? 0.82 : 1;
+    Image {source:root.icon;width:root.size;height:self.width;colorize:(root.light != (root.active || root.primary)) ? #111 : white;}
+    tap:=TouchArea {enabled:root.enabled;mouse-cursor:pointer;clicked=>{root.trigger();}}
+}
+export component Hud inherits Rectangle {
+    background:#080808eb;border-radius:14px;border-color:#ffffff3d;border-width:1px;
+}
+export component Grip inherits Rectangle {
+    callback shifted(length,length);
+    width:20px;height:32px;border-radius:8px;
+    background:hit.has-hover?#fff2:transparent;
+    Image {source:@image-url("icons/grip-vertical.svg");width:15px;height:15px;colorize:#fffa;}
+    hit:=TouchArea {mouse-cursor:grab;moved=>{if self.pressed {root.shifted(self.mouse-x - self.pressed-x,self.mouse-y - self.pressed-y);}}}
+}
+export component Handle inherits Rectangle {
+    callback drag();
+    in property<bool> light;
+    width:20px;height:28px;
+    Image {source:@image-url("icons/grip-vertical.svg");width:15px;height:15px;colorize:root.light?#777:#bbb;}
+    TouchArea {mouse-cursor:grab;pointer-event(e)=>{if e.kind==PointerEventKind.down && e.button==PointerEventButton.left {root.drag();}}}
+}
+export component InputSwitch inherits Rectangle {
+    in property<image> icon;
+    in property<string> label;
+    in-out property<bool> value;
+    in property<bool> enabled:true;
+    callback changed-value();
+    height:34px;background:hit.has-hover?#333:#232323;border-radius:7px;opacity:enabled?1:0.45;
+    accessible-role:checkbox;accessible-label:label;accessible-checked:value;
+    Image {x:10px;width:15px;height:15px;colorize:white;source:root.icon;}
+    Text {x:32px;text:root.label;font-size:12px;color:#f7f7f7;vertical-alignment:center;}
+    Rectangle {x:parent.width - 40px;width:30px;height:18px;border-radius:9px;background:root.value && root.enabled?white:#555;
+        Rectangle {x:root.value && root.enabled?14px:2px;width:14px;height:14px;border-radius:7px;background:root.value && root.enabled?#111:white;animate x {duration:100ms;}}
+    }
+    hit:=TouchArea {enabled:root.enabled;clicked=>{root.value=!root.value;root.changed-value();}}
+}
+export component Countdown inherits Rectangle {
+    in property<int> value;
+    callback cancel();
+    width:112px;height:112px;border-radius:56px;background:#fffffff5;
+    Rectangle {width:102px;height:102px;border-radius:51px;border-width:2.5px;border-color:#e5e5e5;}
+    private property<float> elapsed;
+    timer:=Timer {interval:16ms;running:true;triggered=>{root.elapsed=min(1,root.elapsed+0.016);}}
+    changed value=>{self.elapsed=0;}
+    Path {
+        x:0px;y:0px;width:112px;height:112px;viewbox-width:112;viewbox-height:112;
+        stroke:#111;stroke-width:2.5px;fill:transparent;
+        MoveTo {x:56;y:6;}
+        ArcTo {radius-x:50;radius-y:50;x:56+50*sin((1 - clamp(root.elapsed,0.001,0.999))*360deg);y:56 - 50*cos((1 - clamp(root.elapsed,0.001,0.999))*360deg);large-arc:root.elapsed<0.5;sweep:true;}
+    }
+    Text {text:root.value;color:#111;font-size:48px;font-weight:600;horizontal-alignment:center;vertical-alignment:center;}
+    TouchArea {clicked=>{root.cancel();}}
+}

@@ -104,22 +104,23 @@ pub(super) fn record(
                 "录屏启动失败，请检查系统版本（macOS 15+）、屏幕与麦克风权限"
             );
             let rec = Recorder(ptr);
+            if opt.clicks {
+                let _ = ui.upgrade_in_event_loop(|_| unsafe { kiri_show_clicks(true) });
+            }
             let start = Instant::now();
             let pause = loop {
                 ensure!(unsafe { kiri_record_active(rec.0) }, "录屏被系统中断");
                 let t = (elapsed + start.elapsed()).as_secs();
-                update(
-                    ui,
-                    format!("●  录制中    {:02}:{:02}", t / 60, t % 60),
-                    false,
-                    false,
-                );
+                update(ui, format!("{:02}:{:02}", t / 60, t % 60), false, false);
                 match rx.recv_timeout(Duration::from_millis(500)) {
                     Ok(Command::Pause) => break true,
                     Ok(Command::Finish) | Err(RecvTimeoutError::Disconnected) => break false,
                     _ => {}
                 }
             };
+            if opt.clicks {
+                let _ = ui.upgrade_in_event_loop(|_| unsafe { kiri_show_clicks(false) });
+            }
             elapsed += start.elapsed();
             update(ui, "正在写入片段…".into(), false, true);
             rec.finish()?;
@@ -219,6 +220,8 @@ unsafe extern "C" {
         scroll: bool,
     ) -> bool;
     fn kiri_outline_clear();
+    fn kiri_show_clicks(enable: bool);
+    fn kiri_countdown_position(view: *mut c_void, countdown: bool);
 }
 pub(super) fn clear_outline() {
     unsafe { kiri_outline_clear() }
@@ -302,5 +305,16 @@ pub(super) fn meter(ui: Handle, uid: String, stop: Arc<AtomicBool>) {
                 u.set_status("请检查麦克风权限和输入设备".into());
             }
         });
+    });
+}
+
+pub(super) fn position(panel: &SessionPanel, countdown: bool) {
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    panel.window().with_winit_window(|w| {
+        if let Ok(handle) = w.window_handle()
+            && let RawWindowHandle::AppKit(view) = handle.as_raw()
+        {
+            unsafe { kiri_countdown_position(view.ns_view.as_ptr(), countdown) }
+        }
     });
 }

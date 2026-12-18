@@ -98,6 +98,7 @@ impl Options {
     }
 }
 enum Command {
+    Pin,
     Start(Options),
     Pause,
     Finish,
@@ -191,6 +192,14 @@ pub fn open(mut rect: PxRect, bounds: Target, scroll: bool) -> Result<()> {
     }
     let (tx, rx) = mpsc::channel();
     let weak = panel.as_weak();
+    panel.on_drag(move || {
+        if let Some(p) = weak.upgrade() {
+            p.window().with_winit_window(|win| {
+                let _ = win.drag_window();
+            });
+        }
+    });
+    let weak = panel.as_weak();
     panel.on_command(move |key| {
         let u = weak.unwrap();
         #[cfg(target_os = "macos")]
@@ -222,6 +231,8 @@ pub fn open(mut rect: PxRect, bounds: Target, scroll: bool) -> Result<()> {
             "start" if !u.get_started() => {
                 u.set_started(true);
                 u.set_countdown(true);
+                #[cfg(target_os = "macos")]
+                native::position(&u, true);
                 Command::Start(Options {
                     #[cfg(target_os = "macos")]
                     uid,
@@ -233,6 +244,7 @@ pub fn open(mut rect: PxRect, bounds: Target, scroll: bool) -> Result<()> {
                     clicks: u.get_clicks() && u.get_cursor(),
                 })
             }
+            "pin" if scroll && u.get_valid() => Command::Pin,
             "finish" if !scroll || u.get_valid() => Command::Finish,
             "pause" => Command::Pause,
             _ => return,
@@ -281,7 +293,7 @@ pub fn open(mut rect: PxRect, bounds: Target, scroll: bool) -> Result<()> {
                     let _ = temp.persist(&prefs);
                 }
                 for i in (1..=3).rev() {
-                    update(&weak, format!("{i} 秒后开始录制"), false, true);
+                    let _ = weak.upgrade_in_event_loop(move |u| u.set_tick(i));
                     if !matches!(
                         rx.recv_timeout(Duration::from_secs(1)),
                         Err(RecvTimeoutError::Timeout)
@@ -289,7 +301,11 @@ pub fn open(mut rect: PxRect, bounds: Target, scroll: bool) -> Result<()> {
                         return Ok(());
                     }
                 }
-                let _ = weak.upgrade_in_event_loop(|u| u.set_countdown(false));
+                let _ = weak.upgrade_in_event_loop(|u| {
+                    u.set_countdown(false);
+                    #[cfg(target_os = "macos")]
+                    native::position(&u, false);
+                });
                 Some(opts)
             };
             let region = Region::new(bounds, rect, scroll)?;
@@ -305,9 +321,9 @@ pub fn open(mut rect: PxRect, bounds: Target, scroll: bool) -> Result<()> {
                     job(ctx)
                 })))
                 .map_err(|_| anyhow::anyhow!("录制已保留，请恢复入库"))?;
-            } else if let Some(img) = stitch(&weak, region, rect, &rx)? {
+            } else if let Some((img, pin)) = stitch(&weak, region, rect, &rx)? {
                 let crop = PxRect::new(0, 0, img.width() as i32, img.height() as i32);
-                out.send(Output::Copy(false, Arc::new(img), crop, vec![], 1.))
+                out.send(Output::Copy(pin, Arc::new(img), crop, vec![], 1.))
                     .map_err(|_| anyhow::anyhow!("剪贴板不可用"))?;
             }
             Ok(())
@@ -333,7 +349,7 @@ fn stitch(
     r: Region,
     rect: PxRect,
     rx: &Receiver<Command>,
-) -> Result<Option<image::RgbaImage>> {
+) -> Result<Option<(image::RgbaImage, bool)>> {
     let (w, h) = (rect.w as u32, rect.h as u32);
     let mut doc = ScrollDocument::new(w, h)?;
     let mut paused = false;
@@ -342,7 +358,8 @@ fn stitch(
     loop {
         match rx.recv_timeout(Duration::from_millis(if paused { 500 } else { 75 })) {
             Ok(Command::Cancel) | Err(RecvTimeoutError::Disconnected) => return Ok(None),
-            Ok(Command::Finish) if valid => return Ok(doc.image()),
+            Ok(Command::Finish) if valid => return Ok(doc.image().map(|img| (img, false))),
+            Ok(Command::Pin) if valid => return Ok(doc.image().map(|img| (img, true))),
             Ok(Command::Pause) => {
                 paused = !paused;
                 update(
@@ -379,8 +396,12 @@ fn stitch(
             && !matches!(change, ScrollUpdate::Unchanged)
         {
             last = Instant::now();
-            doc.preview_region(0, height.saturating_sub(256), w, height.min(256))
-                .map(|p| image::imageops::thumbnail(&p, 360, 34))
+            doc.preview_region(0, height.saturating_sub(1024), w, height.min(1024))
+                .map(|p| {
+                    image::DynamicImage::ImageRgba8(p)
+                        .thumbnail(552, 260)
+                        .into_rgba8()
+                })
         } else {
             None
         };

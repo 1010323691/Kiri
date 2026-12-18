@@ -417,7 +417,7 @@ fn reject_unsafe_ocr_destinations_before_confirmation() {
 }
 #[cfg(target_os = "macos")]
 mod profiles;
-fn recognize(png: &[u8], cancel: &AtomicBool) -> Result<String> {
+pub(super) fn recognize(png: &[u8], cancel: &AtomicBool) -> Result<String> {
     let exe = std::env::current_exe()?;
     #[cfg(target_os = "macos")]
     let models = exe

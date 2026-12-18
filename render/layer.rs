@@ -29,6 +29,7 @@ pub fn raster(mark: &AnnotationMark, w: u32, h: u32) -> Result<(PxRect, RgbaImag
             color,
             font_size,
             background,
+            label_direction,
             ..
         } => {
             let r = PxRect::new(
@@ -42,6 +43,49 @@ pub fn raster(mark: &AnnotationMark, w: u32, h: u32) -> Result<(PxRect, RgbaImag
                 !r.is_empty() && r.w as i64 * r.h as i64 <= 33554432,
                 "文字区域超限"
             );
+            if let Some(direction) = label_direction {
+                let size = *font_size as f32;
+                let tail = (size * 1.6).min(r.w as f32 * 0.35);
+                let pad = (size * 0.38).min(r.h as f32 * 0.18).min(r.w as f32 * 0.10);
+                let left = *direction == LabelDirection::Left;
+                let mut layer = RgbaImage::new(r.w as _, r.h as _);
+                let height = r.h as f32;
+                let width = r.w as f32;
+                let radius = (size * 0.45).min(height * 0.5).min((width - tail) * 0.5);
+                let [red, green, blue] = rgb(*color);
+                for (x, y, p) in layer.enumerate_pixels_mut() {
+                    let x = if left {
+                        x as f32 + 0.5
+                    } else {
+                        width - x as f32 - 0.5
+                    };
+                    let y = y as f32 + 0.5;
+                    let dx = (tail + radius - x).max(x - width + radius).max(0.);
+                    let dy = (radius - y).max(y - height + radius).max(0.);
+                    if dx * dx + dy * dy <= radius * radius
+                        || (x <= tail && tail - x + (y - height * 0.5).abs() < tail * 0.4)
+                    {
+                        *p = image::Rgba([48, 49, 54, 255]);
+                    }
+                    if (x - tail * 0.24).hypot(y - height * 0.5) < tail * 0.19 {
+                        *p = image::Rgba([red, green, blue, 255]);
+                    }
+                }
+                let tx = pad + if left { tail } else { 0. };
+                text::draw_color(
+                    &mut layer,
+                    PxRect::new(
+                        tx as _,
+                        pad as _,
+                        (width - tail - 2. * pad).max(1.) as _,
+                        (height - 2. * pad).max(1.) as _,
+                    ),
+                    text,
+                    size,
+                    [250, 250, 250],
+                )?;
+                return Ok((r, layer));
+            }
             let mut img = RgbaImage::from_pixel(
                 r.w as _,
                 r.h as _,

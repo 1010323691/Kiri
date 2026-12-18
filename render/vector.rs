@@ -6,6 +6,7 @@ pub enum Mark {
     Styled(Box<Mark>, AnnotationAppearance),
     Box(PxRect),
     Text(PxRect, String, f32),
+    Bubble(PxRect, String, f32),
     Label(PxRect, String, f32, Option<u16>),
     Mask(PxRect, bool),
     BrushMask(Vec<Point>, bool),
@@ -29,7 +30,7 @@ impl Mark {
                     && !s.trim().is_empty()
                     && (n.is_some() || s.encode_utf16().count() <= 512)
             }
-            Self::Text(r, s, _) => !r.is_empty() && !s.trim().is_empty(),
+            Self::Bubble(r, s, _) | Self::Text(r, s, _) => !r.is_empty() && !s.trim().is_empty(),
             Self::Box(r) | Self::Mask(r, _) => !r.is_empty(),
             Self::Line(a, b) | Self::Arrow(a, b) => a != b,
             Self::BrushMask(p, _) => !p.is_empty(),
@@ -47,7 +48,11 @@ impl Mark {
         let xy = |(x, y): Point| ((x - origin.x) as f32, (y - origin.y) as f32);
         match self {
             Self::Styled(m, _) => m.path(origin, scale, cmd),
-            Self::Label(r, ..) | Self::Text(r, _, _) | Self::Box(r) | Self::Mask(r, _) => {
+            Self::Label(r, ..)
+            | Self::Bubble(r, _, _)
+            | Self::Text(r, _, _)
+            | Self::Box(r)
+            | Self::Mask(r, _) => {
                 let (x, y) = xy((r.x, r.y));
                 let (right, bottom) = xy((r.right(), r.bottom()));
                 cmd('M', x, y);
@@ -127,11 +132,15 @@ impl Mark {
                         color,
                         font_size,
                         background,
+                        label_direction,
                         ..
                     } => {
                         *color = a.color_preset;
                         *font_size = scale * a.text_font_size as f64;
                         *background = a.text_background_style;
+                        if label_direction.is_some() {
+                            *label_direction = Some(a.label_direction);
+                        }
                     }
                     Callout {
                         color,
@@ -249,7 +258,7 @@ impl Mark {
                     }
                 }
             }
-            Self::Text(m, s, size) => AnnotationMark::Text {
+            Self::Bubble(m, s, size) | Self::Text(m, s, size) => AnnotationMark::Text {
                 id,
                 text: s.clone(),
                 rect: AnnotationRect {
@@ -261,7 +270,7 @@ impl Mark {
                 color,
                 background: TextBackground::Transparent,
                 font_size: (*size).into(),
-                label_direction: None,
+                label_direction: matches!(self, Self::Bubble(..)).then_some(LabelDirection::Left),
             },
             Self::BrushMask(p, blur) => AnnotationMark::Mosaic {
                 id,
@@ -344,12 +353,20 @@ fn retina_appearance_survives_projection_and_compositing() {
         Mark::BrushMask(points, true),
         Mark::Label(rect, "Test".into(), 36., Some(1)),
         Mark::Label(rect, "QA".into(), 36., None),
+        Mark::Bubble(rect, "Caption".into(), 24.),
     ]
     .map(|m| Mark::Styled(Box::new(m), a));
     let out = Export::crop(&image::RgbaImage::new(400, 240), r, &marks, 2.).unwrap();
     out.document.validate().unwrap();
     use AnnotationMark::*;
     let m = &out.document.marks;
+    assert!(matches!(
+        &m[5],
+        Text {
+            label_direction: Some(LabelDirection::Left),
+            ..
+        }
+    ));
     assert!(matches!(
         &m[0],
         Pen {

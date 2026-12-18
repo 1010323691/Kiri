@@ -51,6 +51,20 @@ thread_local! {static NEXT:std::cell::Cell<Option<Command>>=const{std::cell::Cel
 pub fn clear() {
     NEXT.set(None);
 }
+pub fn mode() -> i32 {
+    match NEXT.get() {
+        Some(Record) => 1,
+        Some(Ocr) => 2,
+        _ => 0,
+    }
+}
+pub fn choose(mode: i32) {
+    NEXT.set(Some(match mode {
+        1 => Record,
+        2 => Ocr,
+        _ => Capture,
+    }));
+}
 pub fn selected(ui: &Overlay) {
     match NEXT.take() {
         Some(Record) => ui.invoke_action("record".into()),
@@ -76,7 +90,7 @@ pub fn run(ui: &Overlay, cmd: Command) {
         Quit => {
             if session::active() {
                 library::error("请先结束录屏或长图会话".into());
-            } else if library::current().is_some_and(|u| u.get_busy()) {
+            } else if library::exporting() {
                 library::error("导出中，请先取消或等待完成".into());
             } else if photo::can_leave() && movie::can_leave() {
                 let _ = slint::quit_event_loop();

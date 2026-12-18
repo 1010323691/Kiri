@@ -1,6 +1,7 @@
-#import <QuartzCore/CATransaction.h>
+#import <QuartzCore/QuartzCore.h>
 #import <Metal/Metal.h>
 #import <stdatomic.h>
+#import <pthread/qos.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <AppKit/AppKit.h>
 #import <CoreImage/CoreImage.h>
@@ -83,6 +84,8 @@ void *kiri_grab(void *rawDevice,CGDirectDisplayID screen) {
 #ifdef KIRI_PROBE
             CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
 #endif
+            // This dedicated capture thread sleeps between user requests.
+            pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
             SCContentFilter *current = prepareScreen(screen);
             size_t w=pixelWidth, h=pixelHeight;
             if (!current) return NULL;
@@ -209,6 +212,7 @@ void kiri_reveal(void *rawView) {
     [CATransaction setDisableActions:YES];
     window.contentView.layer.opacity = 1;
     [CATransaction commit];
+    [CATransaction flush];
 }
 
 @interface KiriMenu : NSObject
@@ -246,7 +250,68 @@ void kiri_tray(void (*callback)(int)) {
 // The recording and scroll filters exclude this process. Keep the border
 // non-activating so the selected application still receives wheel events.
 static NSPanel *regionOutline;
+// Only monitor mouse-down while the user has explicitly enabled click highlights.
+// No keyboard input or event history is retained.
+static id clickObserver;
+static NSRect captureRect;
+static NSRect captureSafeFrame;
+static NSPoint controlPosition;
+static void drawClick(NSPoint location) {
+    if (!regionOutline || !NSPointInRect(location,captureRect)) return;
+    NSPoint p=[regionOutline convertPointFromScreen:location];
+    CALayer *root=regionOutline.contentView.layer;
+    for(int index=0;index<2;index++){
+        CGFloat d=index?4:32;
+        CFTimeInterval duration=index?0.24:0.46;
+        CALayer *circle=[CALayer layer];
+        circle.bounds=CGRectMake(0,0,d,d);
+        circle.position=p;
+        circle.cornerRadius=d/2;
+        CGColorRef red=[NSColor colorWithSRGBRed:216./255 green:35./255 blue:50./255 alpha:1].CGColor;
+        if(index) circle.backgroundColor=red;
+        else {circle.borderWidth=2.5;circle.borderColor=red;}
+        [CATransaction begin];
+        [CATransaction setCompletionBlock:^{[circle removeFromSuperlayer];}];
+        [root addSublayer:circle];
+        CAKeyframeAnimation *alpha=[CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+        alpha.values=@[@0,@0.78,@0.78,@0];
+        alpha.keyTimes=@[@0,@0.12,@0.68,@1];
+        alpha.duration=duration;
+        [circle addAnimation:alpha forKey:@"fade"];
+        CABasicAnimation *scale=[CABasicAnimation animationWithKeyPath:@"transform.scale"];
+        scale.fromValue=index?@0.8:@0.55;scale.toValue=@1;
+        scale.duration=duration*0.68;
+        scale.timingFunction=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        [circle addAnimation:scale forKey:@"expand"];
+        [CATransaction commit];
+    }
+}
+void kiri_show_clicks(bool enabled) {
+    if (enabled && !clickObserver && regionOutline) {
+        clickObserver=[NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown|NSEventMaskRightMouseDown handler:^(NSEvent *__unused e){
+            drawClick(NSEvent.mouseLocation);
+        }];
+    }else if(!enabled && clickObserver){
+        [NSEvent removeMonitor:clickObserver];
+        clickObserver=nil;
+    }
+}
+void kiri_countdown_position(void *view,bool countdown) {
+    NSWindow *win=((__bridge NSView *)view).window;
+    if (!regionOutline || !win) return;
+    if (countdown) controlPosition=win.frame.origin;
+    NSRect box=NSMakeRect(controlPosition.x,controlPosition.y,countdown?112:270,countdown?112:44);
+    if (countdown) {
+        box.origin.x=NSMidX(captureRect)-56;
+        box.origin.y=NSMidY(captureRect)-56;
+    }
+    box.origin.x=MAX(NSMinX(captureSafeFrame),MIN(box.origin.x,NSMaxX(captureSafeFrame)-box.size.width));
+    box.origin.y=MAX(NSMinY(captureSafeFrame),MIN(box.origin.y,NSMaxY(captureSafeFrame)-box.size.height));
+    [win setFrame:box display:YES];
+}
+
 void kiri_outline_clear(void) {
+    kiri_show_clicks(false);
     [regionOutline orderOut:nil];
     regionOutline=nil;
 }
@@ -257,7 +322,8 @@ bool kiri_outline(void *view,uint32_t display,int w,int h,int x,int y,int width,
     NSRect f=s.frame, safe=s.visibleFrame;
     CGFloat sx=f.size.width/w, sy=f.size.height/h;
     NSRect region=NSMakeRect(f.origin.x+x*sx,NSMaxY(f)-(y+height)*sy,width*sx,height*sy);
-    regionOutline=[[NSPanel alloc] initWithContentRect:NSInsetRect(region,-2,-2)
+    captureRect=region;captureSafeFrame=safe;
+    regionOutline=[[NSPanel alloc] initWithContentRect:scroll?f:NSInsetRect(region,-2,-2)
         styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
         backing:NSBackingStoreBuffered defer:NO];
     regionOutline.opaque=NO;
@@ -268,8 +334,22 @@ bool kiri_outline(void *view,uint32_t display,int w,int h,int x,int y,int width,
     regionOutline.level=NSFloatingWindowLevel;
     regionOutline.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorFullScreenAuxiliary;
     regionOutline.contentView.wantsLayer=YES;
-    regionOutline.contentView.layer.borderColor=(scroll ? NSColor.systemBlueColor : NSColor.systemRedColor).CGColor;
-    regionOutline.contentView.layer.borderWidth=2;
+    CALayer *root=regionOutline.contentView.layer;
+    NSRect inner=[regionOutline convertRectFromScreen:region];
+    if(scroll){
+        CAShapeLayer *mask=[CAShapeLayer layer];mask.frame=root.bounds;
+        CGMutablePathRef path=CGPathCreateMutable();
+        CGPathAddRect(path,NULL,root.bounds);CGPathAddRect(path,NULL,inner);
+        mask.path=path;CGPathRelease(path);
+        mask.fillColor=[NSColor colorWithWhite:0 alpha:0.45].CGColor;
+        mask.fillRule=kCAFillRuleEvenOdd;
+        [root addSublayer:mask];
+    }
+    for(int i=0;i<2;i++){
+        CALayer *ring=[CALayer layer];ring.frame=NSInsetRect(inner,i-2,i-2);
+        ring.borderColor=(i?NSColor.whiteColor:NSColor.blackColor).CGColor;
+        ring.borderWidth=1;[root addSublayer:ring];
+    }
     [regionOutline orderFrontRegardless];
     NSWindow *controls=((__bridge NSView *)view).window;
     NSSize size=controls.frame.size;

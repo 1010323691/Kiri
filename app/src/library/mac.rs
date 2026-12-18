@@ -76,6 +76,7 @@ pub fn action(ui: &Library, key: &str) -> Result<()> {
     let op = key.strip_prefix("mac-").unwrap_or_default().to_string();
     let picked = ui.get_uid().to_string();
     let base = ui.get_location().to_string();
+    let mut question = None;
     let mut ids = vec![];
     let mut file = None;
     match op.as_str() {
@@ -140,7 +141,7 @@ pub fn action(ui: &Library, key: &str) -> Result<()> {
             return Ok(());
         }
         "locate" | "default" | "retry" => {
-            if session::active() || ui.get_busy() || photo::is_open() {
+            if session::active() || exporting() || photo::is_open() {
                 bail!("请先结束录制、导出或图片编辑")
             }
             if !movie::can_leave() {
@@ -155,7 +156,9 @@ pub fn action(ui: &Library, key: &str) -> Result<()> {
             if op == "default" && !confirm("将当前素材库迁移回默认目录？") {
                 return Ok(());
             }
-            movie::close();
+            if !close_view() {
+                return Ok(());
+            }
             ui.set_uid("".into());
         }
         "restore" => {
@@ -164,7 +167,7 @@ pub fn action(ui: &Library, key: &str) -> Result<()> {
                 return Ok(());
             }
         }
-        "forget" if !confirm("只移除丢失文件的索引记录？") => return Ok(()),
+        "forget" => question = Some(("移除记录", "只移除丢失文件的索引记录？".to_owned(), "移除")),
         "purge" | "empty" => {
             ensure!(ui.get_section() == 6, "请先打开回收站");
             ids = ui
@@ -177,136 +180,146 @@ pub fn action(ui: &Library, key: &str) -> Result<()> {
             if op == "empty" {
                 ensure!(ui.get_query().trim().is_empty(), "请先清空搜索条件");
             }
-            if !confirm(&format!(
-                "永久删除回收站中的 {} 项？此操作无法撤销。",
-                ids.len()
-            )) {
-                return Ok(());
-            }
+            question = Some((
+                if op == "empty" {
+                    "清空回收站"
+                } else {
+                    "永久删除"
+                },
+                format!("永久删除回收站中的 {} 项？此操作无法撤销。", ids.len()),
+                "永久删除",
+            ));
         }
         _ => {}
     }
-    send(move |ctx| {
-        if !base.is_empty() {
-            ensure!(ctx.root().display().to_string() == base, "素材库已切换")
-        }
-        match op.as_str() {
-            "folder" => return open(ctx.root(), false),
-            "retry" => ctx.retry()?,
-            "locate" => {
-                let path = file.unwrap();
-                if ctx.root_matches(&path) {
-                    ctx.retry()?
-                } else {
-                    ctx.begin_locating()?;
-                    if let Err(err) = prepare_existing_location(
-                        &path,
-                        ctx.expected_library_id(),
-                        ctx.expected_library_generation(),
-                        ctx.root(),
-                    )
-                    .and_then(|p| ctx.activate_prepared(p))
-                    {
-                        ctx.cancel_locating();
-                        return Err(err.into());
-                    }
-                }
+    let submit = move || {
+        send(move |ctx| {
+            if !base.is_empty() {
+                ensure!(ctx.root().display().to_string() == base, "素材库已切换")
             }
-            "default" => {
-                if ctx.is_default() {
-                    ctx.retry()?
-                } else {
-                    let target = ctx.default_root().to_owned();
-                    let src = ctx.begin_migration()?;
-                    if let Err(err) =
-                        migrate_library(&src, &target, true).and_then(|p| ctx.activate_prepared(p))
-                    {
-                        ctx.cancel_migration();
-                        return Err(err.into());
-                    }
-                }
-            }
-            _ => {
-                let lib = ctx.library_mut()?;
-                match op.as_str() {
-                    "paste" => {
-                        let img = arboard::Clipboard::new()?.get_image()?;
-                        ensure!(img.width.saturating_mul(img.height) <= 33554432, "图像过大");
-                        let data = image::RgbaImage::from_raw(
-                            img.width as _,
-                            img.height as _,
-                            img.bytes.into_owned(),
+            match op.as_str() {
+                "folder" => return open(ctx.root(), false),
+                "retry" => ctx.retry()?,
+                "locate" => {
+                    let path = file.unwrap();
+                    if ctx.root_matches(&path) {
+                        ctx.retry()?
+                    } else {
+                        ctx.begin_locating()?;
+                        if let Err(err) = prepare_existing_location(
+                            &path,
+                            ctx.expected_library_id(),
+                            ctx.expected_library_generation(),
+                            ctx.root(),
                         )
-                        .context("剪贴板图像无效")?;
-                        lib.import_data(
-                            &render::png(&data)?,
-                            CaptureKind::Image,
-                            "png",
-                            img.width as _,
-                            img.height as _,
-                            None,
-                            None,
-                            None,
-                        )?;
+                        .and_then(|p| ctx.activate_prepared(p))
+                        {
+                            ctx.cancel_locating();
+                            return Err(err.into());
+                        }
                     }
-                    "purge" | "empty" => {
-                        ensure!(
-                            ids.iter().all(|id| lib
-                                .asset_by_id(id)
-                                .is_some_and(|a| a.trashed_at.is_some())),
-                            "回收站已变化"
-                        );
-                        lib.batch_permanently_delete(&ids)?;
+                }
+                "default" => {
+                    if ctx.is_default() {
+                        ctx.retry()?
+                    } else {
+                        let target = ctx.default_root().to_owned();
+                        let src = ctx.begin_migration()?;
+                        if let Err(err) = migrate_library(&src, &target, true)
+                            .and_then(|p| ctx.activate_prepared(p))
+                        {
+                            ctx.cancel_migration();
+                            return Err(err.into());
+                        }
                     }
-                    _ => {
-                        let id = Uuid::parse_str(&picked)?;
-                        match op.as_str() {
-                            "restore" => restore(lib, id, &file.unwrap())?,
-                            "forget" => {
-                                ensure!(
-                                    lib.asset_availability(&id)? == AssetAvailability::Missing,
-                                    "文件仍存在"
-                                );
-                                lib.remove_missing_asset(&id)?;
-                            }
-                            _ => {
-                                let asset = lib.asset_by_id(&id).context("素材不存在")?;
-                                let path = lib.readable_asset_url(asset)?;
-                                match op.as_str() {
-                                    "file" => {
-                                        let path =
-                                            CString::new(path.as_os_str().as_encoded_bytes())?;
-                                        ensure!(
-                                            unsafe { kiri_copy_file(path.as_ptr()) },
-                                            "复制文件失败"
-                                        );
-                                        return Ok(());
+                }
+                _ => {
+                    let lib = ctx.library_mut()?;
+                    match op.as_str() {
+                        "paste" => {
+                            let img = arboard::Clipboard::new()?.get_image()?;
+                            ensure!(img.width.saturating_mul(img.height) <= 33554432, "图像过大");
+                            let data = image::RgbaImage::from_raw(
+                                img.width as _,
+                                img.height as _,
+                                img.bytes.into_owned(),
+                            )
+                            .context("剪贴板图像无效")?;
+                            lib.import_data(
+                                &render::png(&data)?,
+                                CaptureKind::Image,
+                                "png",
+                                img.width as _,
+                                img.height as _,
+                                None,
+                                None,
+                                None,
+                            )?;
+                        }
+                        "purge" | "empty" => {
+                            ensure!(
+                                ids.iter().all(|id| lib
+                                    .asset_by_id(id)
+                                    .is_some_and(|a| a.trashed_at.is_some())),
+                                "回收站已变化"
+                            );
+                            lib.batch_permanently_delete(&ids)?;
+                        }
+                        _ => {
+                            let id = Uuid::parse_str(&picked)?;
+                            match op.as_str() {
+                                "restore" => restore(lib, id, &file.unwrap())?,
+                                "forget" => {
+                                    ensure!(
+                                        lib.asset_availability(&id)? == AssetAvailability::Missing,
+                                        "文件仍存在"
+                                    );
+                                    lib.remove_missing_asset(&id)?;
+                                }
+                                _ => {
+                                    let asset = lib.asset_by_id(&id).context("素材不存在")?;
+                                    let path = lib.readable_asset_url(asset)?;
+                                    match op.as_str() {
+                                        "file" => {
+                                            let path =
+                                                CString::new(path.as_os_str().as_encoded_bytes())?;
+                                            ensure!(
+                                                unsafe { kiri_copy_file(path.as_ptr()) },
+                                                "复制文件失败"
+                                            );
+                                            return Ok(());
+                                        }
+                                        "reveal" | "open" => return open(&path, op == "reveal"),
+                                        "ocr" | "qr" => {
+                                            return recognition::asset(asset, &path, op == "qr");
+                                        }
+                                        _ => bail!("未知操作"),
                                     }
-                                    "reveal" | "open" => return open(&path, op == "reveal"),
-                                    "ocr" | "qr" => {
-                                        return recognition::asset(asset, &path, op == "qr");
-                                    }
-                                    _ => bail!("未知操作"),
                                 }
                             }
                         }
                     }
                 }
             }
-        }
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(u) = current() {
-                if matches!(
-                    op.as_str(),
-                    "locate" | "default" | "retry" | "forget" | "restore"
-                ) {
-                    u.set_uid("".into());
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(u) = current() {
+                    if matches!(
+                        op.as_str(),
+                        "locate" | "default" | "retry" | "forget" | "restore"
+                    ) {
+                        u.set_uid("".into());
+                    }
+                    reload(&u);
                 }
-                reload(&u);
-            }
-        });
-        Ok(())
-    });
+            });
+            Ok(())
+        })
+    };
+    if let Some((title, msg, accept)) = question {
+        feedback::confirm(title, &msg, accept, submit)?
+    } else {
+        submit()
+    }
     Ok(())
 }
 

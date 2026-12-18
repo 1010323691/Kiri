@@ -50,7 +50,7 @@ impl Export {
             ..Default::default()
         };
         for (i, m) in marks.iter().enumerate() {
-            if let Mark::Label(..) | Mark::Styled(..) = m {
+            if let Mark::Bubble(..) | Mark::Label(..) | Mark::Styled(..) = m {
                 ensure!(m.valid(), "标注内容或范围无效");
                 layer::composite(
                     &mut rendered,

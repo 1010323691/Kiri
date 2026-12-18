@@ -261,7 +261,17 @@ fn show(mut sheet: Sheet) -> Result<()> {
         if ui.get_busy() {
             return;
         }
-        if matches!(key.as_str(), "save-as" | "editor-qr") {
+        if key == "cancel" {
+            if can_leave() {
+                CURRENT.take();
+                let _ = ui.hide();
+            }
+            return;
+        }
+        if matches!(
+            key.as_str(),
+            "save-as" | "editor-qr" | "editor-ocr" | "copy"
+        ) {
             let Some(sheet) = CURRENT.with_borrow(|s| s.as_ref().map(|(_, m)| m.sheet.clone()))
             else {
                 return;
@@ -278,11 +288,35 @@ fn show(mut sheet: Sheet) -> Result<()> {
             } else {
                 None
             };
+            let ocr = key == "editor-ocr";
+            let copy = key == "copy";
+            let queue = desktop(|d| d.jobs.output.clone());
             let weak = ui.as_weak();
             ui.set_busy(true);
             std::thread::spawn(move || {
                 let result = (|| -> Result<_> {
-                    let png = render::png(&sheet.render()?.rendered)?;
+                    let rendered = sheet.render()?.rendered;
+                    if copy {
+                        queue
+                            .try_send(Output::Clipboard(Arc::new(rendered)))
+                            .map_err(|_| anyhow::anyhow!("剪贴板忙"))?;
+                        return Ok(None);
+                    }
+                    let png = render::png(&rendered)?;
+                    if ocr {
+                        let text = recognition::recognize(
+                            &png,
+                            &std::sync::atomic::AtomicBool::new(false),
+                        )?;
+                        return Ok(Some(recognition::Report {
+                            width: rendered.width(),
+                            height: rendered.height(),
+                            codes: vec![],
+                            png,
+                            qr: false,
+                            text,
+                        }));
+                    }
                     if let Some(path) = dest {
                         let mut tmp =
                             tempfile::NamedTempFile::new_in(path.parent().context("路径无效")?)?;
@@ -310,7 +344,14 @@ fn show(mut sheet: Sheet) -> Result<()> {
                                 ui.set_info(e.to_string().into());
                             }
                         }
-                        Ok(None) => ui.set_info("已另存副本".into()),
+                        Ok(None) => ui.set_info(
+                            if copy {
+                                "已提交复制"
+                            } else {
+                                "已另存副本"
+                            }
+                            .into(),
+                        ),
                         Err(e) => ui.set_info(e.to_string().into()),
                     }
                 });
@@ -411,6 +452,7 @@ fn show(mut sheet: Sheet) -> Result<()> {
                             .min(999) as u16
                         }),
                     ),
+                    10=>Mark::Bubble(r,ui.get_content().to_string(),18.*m.sheet.scale),
                     6 => Mark::Text(r, ui.get_content().to_string(), 18. * m.sheet.scale),
                     _ => return None,
                 };
@@ -503,7 +545,7 @@ fn dispatch(ui: &Photo, sheet: Sheet, save: bool) {
                 CURRENT.take();
                 if let Some(id) = sheet.id
                     && let Some(u) =
-                        library::current().filter(|u| u.get_uid() == id.to_string().as_str())
+                        library::viewer().filter(|u| u.get_uid() == id.to_string().as_str())
                 {
                     library::select(&u, id.to_string());
                     u.set_info("图片已保存".into());

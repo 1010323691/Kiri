@@ -21,7 +21,7 @@ struct Editor {
     revision: String,
     timeline: Timeline,
     dirty: bool,
-    hidden: bool,
+
     dragging: bool,
     active: usize,
     _clock: slint::Timer,
@@ -66,13 +66,6 @@ pub fn can_leave() -> bool {
         .set_buttons(rfd::MessageButtons::YesNo)
         .show()
         == rfd::MessageDialogResult::Yes
-}
-pub fn visibility(show: bool) {
-    EDITOR.with_borrow_mut(|s| {
-        if let Some(e) = s {
-            e.hidden = !show;
-        }
-    });
 }
 fn update(ui: &Library, e: &Editor) {
     let i = e.timeline.index();
@@ -171,7 +164,7 @@ pub fn open(
                         ui.get_vy().into(),
                         ui.get_vw().into(),
                         ui.get_vh().into(),
-                        e.hidden || ui.get_settings(),
+                        !ui.window().is_visible(),
                     )
                 };
                 if e.dragging {
@@ -221,7 +214,7 @@ pub fn open(
             undo: vec![],
         },
         dirty: false,
-        hidden: false,
+
         dragging: false,
         active: 0,
         _clock: clock,

@@ -1,3 +1,5 @@
+export { ConfirmWindow, ToastWindow } from "feedback.slint";
+import { Glyph, Hud, Grip } from "chrome.slint";
 import { Locale, Brush, BrushBar } from "library.slint";
 export { Locale, Brush }
 import { LineEdit } from "std-widgets.slint";
@@ -15,6 +17,19 @@ export component Overlay inherits Window {
     always-on-top: true;
     background: #101214;
     in property<bool> sessions;
+    in property<bool> can-undo;
+    in property<bool> can-redo;
+    in-out property<int> mode;
+    in-out property<bool> options:true;
+    private property<length> dx;
+    private property<length> dy;
+    private property<length> mx;
+    private property<length> my;
+    changed frame=>{if self.frame.width<=1 {self.dx=0px;self.dy=0px;self.mx=0px;self.my=0px;self.options=true;}}
+    function pick(k:string){
+        if k=="size" && self.tool!="move" {self.options=!self.options;}
+        else {self.options=true;self.action(k);}
+    }
     in property <image> frame;
     in property <image> baked;
     in property <int> px;
@@ -50,21 +65,21 @@ export component Overlay inherits Window {
     // Anchor every strip so they tile the complement of the selection once.
     Rectangle {
         x: 0px; y: 0px; width: root.width; height: root.b;
-        background: #0007;
+        background: #0004;
     }
     Rectangle {
         x: 0px; y: root.b + root.d;
         width: root.width; height: max(0px, root.height - self.y);
-        background: #0007;
+        background: #0004;
     }
     Rectangle {
         x: 0px; y: root.b; width: root.a; height: root.d;
-        background: #0007;
+        background: #0004;
     }
     Rectangle {
         x: root.a + root.c; y: root.b;
         width: max(0px, root.width - self.x); height: root.d;
-        background: #0007;
+        background: #0004;
     }
     if root.w > 0: Rectangle {
         x:root.a; y:root.b; width:root.c; height:root.d;
@@ -107,6 +122,18 @@ export component Overlay inherits Window {
             if (e.text == Key.Return) { root.action("done"); return accept; }
             if (e.modifiers.control && e.text == "z") { root.action(e.modifiers.shift ? "redo" : "undo"); return accept; }
             if (e.modifiers.control && e.text == "c") { root.action("color"); return accept; }
+            if root.selected && !e.modifiers.control && !root.typing && !root.dimensions {
+                if e.text=="v" {root.pick("move");return accept;}
+                if e.text=="p" {root.pick("ink");return accept;}
+                if e.text=="r" {root.pick("rect");return accept;}
+                if e.text=="l" {root.pick("line");return accept;}
+                if e.text=="a" {root.pick("arrow");return accept;}
+                if e.text=="t" {root.pick("text");return accept;}
+                if e.text=="n" {root.pick("callout");return accept;}
+                if e.text=="b" {root.pick("bubble");return accept;}
+                if e.text=="m" {root.pick("mosaic");return accept;}
+                if e.text=="w" {root.pick("watermark");return accept;}
+            }
             return reject;
         }
     }
@@ -121,11 +148,34 @@ export component Overlay inherits Window {
         double-clicked=>{if root.selected && root.tool=="move" {root.action("done");}}
         moved => { root.input(0,self.mouse-x / root.width,self.mouse-y / root.height); }
     }
-    Rectangle {
-        x: 16px; y:16px; width:220px; height:30px; background:#161b24ed; border-radius:7px;
-        Text {text:root.status; color:white; font-size:13px; horizontal-alignment:center; vertical-alignment:center;}
+    if root.magnify && !root.selected: Hud {
+        x:clamp((root.width - self.width)/2 + root.mx,4px,root.width - self.width - 4px);
+        y:clamp(44px + root.my,4px,root.height - self.height - 4px);
+        width:242px;height:44px;
+        for item[i] in [{name:Locale.label("截图","Screenshot"),icon:@image-url("icons/camera.svg")},{name:Locale.label("录屏","Record"),icon:@image-url("icons/video.svg")},{name:"OCR",icon:@image-url("icons/scan-text.svg")}]:Rectangle {
+            x:5px+i*78px;y:5px;width:76px;height:34px;border-radius:9px;
+            background:root.mode==i?white:hit.has-hover?#fff2:transparent;
+            HorizontalLayout {alignment:center;spacing:5px;
+                Image {width:14px;height:14px;source:item.icon;colorize:root.mode==i?#111:#fffb;}
+                Text {text:item.name;color:root.mode==i?#111:#fffb;vertical-alignment:center;font-size:11.5px;font-weight:650;}
+            }
+            hit:=TouchArea {mouse-cursor:grab;private property<bool> dragged;
+                pointer-event(e)=>{if e.kind==PointerEventKind.down {self.dragged=false;}}
+                moved=>{if self.pressed && (self.dragged || abs(self.mouse-x - self.pressed-x)+abs(self.mouse-y - self.pressed-y)>3px){
+                    self.dragged=true;root.mx+=self.mouse-x - self.pressed-x;root.my+=self.mouse-y - self.pressed-y;}}
+                clicked=>{if !self.dragged {root.mode=i;root.action("choose-mode");}}
+            }
+        }
     }
-
+    if root.magnify:Rectangle {
+        y:clamp(102px + root.my,4px,root.height - 32px);x:clamp((root.width - self.width)/2 + root.mx,4px,root.width - self.width - 4px);width:message.preferred-width + 28px;height:28px;background:#080808cc;border-radius:14px;
+        message:=Text {text:root.mode==0?Locale.label("拖动选择截图区域   ·   单击选择窗体   ·   Esc 取消","Drag to choose a capture area   ·   Click a window   ·   Esc to cancel"):root.mode==1?Locale.label("拖动选择录制区域   ·   单击选择窗体   ·   Esc 取消","Drag to choose a recording area   ·   Click a window   ·   Esc to cancel"):Locale.label("拖动选择文字识别区域   ·   Esc 取消","Drag to choose text to recognize   ·   Esc to cancel");font-size:12px;color:white;horizontal-alignment:center;vertical-alignment:center;}
+    }
+    if !root.magnify && root.w>0:Rectangle {
+        x:clamp(root.a,4px,root.width - self.width - 4px);y:root.b>34px?root.b - 30px:root.b+6px;
+        width:min(root.width - 8px,details.preferred-width+18px);height:24px;background:#080808eb;border-radius:7px;
+        details:=Text {text:root.status;color:white;font-size:12px;horizontal-alignment:center;vertical-alignment:center;}
+    }
     in property<bool> dimensions;
     in-out property<string> width-text;
     in-out property<string> height-text;
@@ -139,25 +189,46 @@ export component Overlay inherits Window {
     changed typing => {
         if self.typing { input-text.focus(); } else {focus.focus();}
     }
-    if root.selected && root.tool!="move" && !root.typing && !root.dimensions:BrushBar {
-        tool:root.tool;width:min(root.width - 12px,910px);x:bar.x;
-        y:bar.y+86px<=root.height?bar.y+44px:max(0px,bar.y - 42px);
+    if root.selected && root.options && root.tool!="move" && !root.typing && !root.dimensions:BrushBar {
+        tool:root.tool;width:min(root.width - 12px,root.tool=="watermark"?910px:620px);
+        x:clamp(bar.x,6px,root.width - self.width - 6px);
+        y:bar.y+92px<=root.height?bar.y+50px:max(0px,bar.y - 44px);
+        on-blur(v)=>{root.action(v?"blur":"mosaic");}
     }
-    // Keep the toolbar instantiated through selection changes.
-    bar := Rectangle {
-        visible:root.selected && !root.typing;
-        width:min(root.width - 12px, root.sessions ? 1100px : 978px); height:40px;
-        x:clamp(root.a + root.c - self.width, 6px, max(6px,root.width - self.width - 6px));
-        y:root.b + root.d + 52px <= root.height ? root.b + root.d + 8px : max(6px, root.b - 48px);
-        background:#151c28; border-radius:10px;
-        for item[i] in [{key:"move",label:Locale.label("调整","Move")},{key:"rect",label:Locale.label("矩形","Rectangle")},{key:"line",label:Locale.label("直线","Line")},{key:"arrow",label:Locale.label("箭头","Arrow")},{key:"ink",label:Locale.label("画笔","Pen")},{key:"text",label:Locale.label("文字","Text")},{key:"mosaic",label:Locale.label("马赛克","Mosaic")},{key:"blur",label:Locale.label("模糊","Blur")},{key:"undo",label:Locale.label("撤销","Undo")},{key:"redo",label:Locale.label("重做","Redo")},{key:"ocr",label:"OCR"},{key:"qr",label:Locale.label("扫码","QR")},{key:"pin",label:Locale.label("贴图","Pin")},{key:"record",label:Locale.label("录屏","Record")},{key:"scroll",label:Locale.label("长图","Scroll")},{key:"size",label:Locale.label("尺寸","Size")},{key:"callout",label:Locale.label("序号","Number")},{key:"watermark",label:Locale.label("水印","Watermark")},{key:"cancel",label:Locale.label("取消","Cancel")},{key:"done",label:Locale.label("复制","Copy")}]: Rectangle {
-            visible:root.sessions || (i!=13 && i!=14);
-            property<length> pitch:(bar.width - 5px) / (root.sessions ? 20 : 18);
-            x:4px+(root.sessions || i<13 ? i : i - 2)*self.pitch; y:4px; width:self.pitch - 3px; height:32px; border-radius:6px;
-            background:item.key=="done" ? #146ad6 : root.tool==item.key ? #38516d : hit.has-hover ? #303c4e : transparent;
-            Text {text:item.label;color:white;font-size:Locale.language==0 ? 13px : 11px;overflow:elide;horizontal-alignment:center;vertical-alignment:center;}
-            hit := TouchArea {clicked=>{root.action(item.key);}}
+    bar:=Hud {
+        visible:root.selected && !root.typing && !root.dimensions;
+        width:min(root.width - 12px,702px);height:44px;
+        x:clamp(clamp(root.a + (root.c - self.width)/2,6px,root.width - self.width - 6px)+root.dx,6px,root.width - self.width - 6px);
+        y:clamp((root.b+root.d+58px<=root.height?root.b+root.d+8px:max(6px,root.b - 54px))+root.dy,6px,root.height - 50px);
+        Grip {x:4px;shifted(x,y)=>{root.dx+=x;root.dy+=y;}}
+        for item[i] in [{k:"cancel",icon:@image-url("icons/x.svg"),title:"取消 · Esc"},
+{k:"move",icon:@image-url("icons/mouse-pointer-2.svg"),title:"选择 · V"},
+{k:"ink",icon:@image-url("icons/pen.svg"),title:"画笔 · P"},
+{k:"rect",icon:@image-url("icons/square-dashed.svg"),title:"矩形 · R"},
+{k:"line",icon:@image-url("icons/slash.svg"),title:"直线 · L"},
+{k:"arrow",icon:@image-url("icons/arrow-up-right.svg"),title:"箭头 · A"},
+{k:"text",icon:@image-url("icons/type.svg"),title:"文字 · T"},
+{k:"callout",icon:@image-url("icons/circle-dot.svg"),title:"序号 · N"},
+{k:"bubble",icon:@image-url("icons/tag.svg"),title:"标签 · B"},
+{k:"mosaic",icon:@image-url("icons/grid-3x3.svg"),title:"马赛克 · M"},
+{k:"watermark",icon:@image-url("icons/stamp.svg"),title:"水印 · W"},
+{k:"undo",icon:@image-url("icons/undo-2.svg"),title:"撤销 · ⌘Z"},
+{k:"redo",icon:@image-url("icons/redo-2.svg"),title:"重做 · ⇧⌘Z"},
+{k:"ocr",icon:@image-url("icons/scan-text.svg"),title:"识别文字"},
+{k:"qr",icon:@image-url("icons/qr-code.svg"),title:"识别二维码"},
+{k:"scroll",icon:@image-url("icons/move-vertical.svg"),title:"滚动截图"},
+{k:"size",icon:@image-url("icons/sliders-horizontal.svg"),title:"选区尺寸 / 工具选项"},
+{k:"pin",icon:@image-url("icons/pin.svg"),title:"置顶贴图"},
+{k:"done",icon:@image-url("icons/check.svg"),title:"完成 · Enter"}]:Glyph {
+            x:26px+i*34px+(i>=1?8px:0px)+(i>=11?8px:0px)+(i>=13?8px:0px);
+            icon:item.icon;hint:item.title;
+            enabled:item.k=="undo"?root.can-undo:item.k=="redo"?root.can-redo:item.k!="scroll" || root.sessions;
+            active:root.tool==item.k || (root.tool=="blur" && item.k=="mosaic");primary:item.k=="done";
+            trigger=>{root.pick(item.k);}
+            if self.hovered:Rectangle {y:bar.y>40px? -34px:40px;width:tip.preferred-width+16px;height:24px;border-radius:6px;background:#111;
+                tip:=Text {text:item.title;font-size:11px;color:white;horizontal-alignment:center;vertical-alignment:center;}}
         }
+        for n in [1,11,13]:Rectangle {x:28px+n*34px+(n>1?8px:0px)+(n>11?8px:0px);width:1px;height:22px;background:#ffffff24;}
     }
     Rectangle {
         visible:root.dimensions;
@@ -207,43 +278,107 @@ export component Overlay inherits Window {
 
 export component Pin inherits Window {
     no-frame:true;
-    always-on-top:true;
+    in property<float> dpi:1;
+    private property<int> mode:1;
+    private property<bool> menu;
+    private property<int> choice:1;
+    private property<bool> space;
+    private property<float> manual:1;
+    private property<float> factor:mode==0?root.width/1px/max(1,picture.width):mode==1?min(root.width/1px/max(1,picture.width),root.height/1px/max(1,picture.height)):manual;
+    private property<int> percent:round(factor*dpi*100);
+    private property<length> dx;
+    private property<length> dy;
+    private property<length> start-x;
+    private property<length> start-y;
+    function zoom(delta:float){
+        manual=clamp(factor*(delta>0?1.25:0.8),0.03/dpi,12/dpi);
+        mode=2;menu=false;
+    }
+    function preset(i:int){mode=i;manual=1/dpi;menu=false;dx=0px;dy=0px;}
+    function pan(x:length,y:length){
+        dx=clamp(x,-max(0px,(photo.width - root.width)/2),max(0px,(photo.width - root.width)/2));
+        dy=clamp(y,-max(0px,(photo.height - root.height)/2),max(0px,(photo.height - root.height)/2));
+    }
+    private property<bool> pinned:true;
+    always-on-top:pinned;
     in property <image> picture;
     callback dismiss();
     callback drag();
-    callback zoom(float);
+
     callback copy-image();
     callback edit();
     callback sample(float,float,bool);
     in property<string> color-hex;
     private property<float> alpha:1;
     background:transparent;
-    Image { opacity:root.alpha;source:root.picture; width:100%; height:100%; image-fit:fill; }
+    photo:=Image {opacity:root.alpha;source:root.picture;width:root.factor*root.picture.width*1px;height:root.factor*root.picture.height*1px;image-fit:fill;
+        x:(root.width - self.width)/2 + clamp(root.dx,-max(0px,(self.width - root.width)/2),max(0px,(self.width - root.width)/2));
+        y:(root.height - self.height)/2 + clamp(root.dy,-max(0px,(self.height - root.height)/2),max(0px,(self.height - root.height)/2));
+    }
     forward-focus:keys;
     keys := FocusScope {
+        key-released(e)=>{if e.text==" " {root.space=false;return accept;}return reject;}
         key-pressed(e)=>{
-            if e.text==Key.Escape { root.dismiss();return accept; }
-            if e.modifiers.control && e.text=="c" { root.copy-image();return accept; }
+            if root.menu {
+                if e.text==Key.Escape || e.text==Key.Tab {root.menu=false;return accept;}
+                if e.text==Key.DownArrow || e.text==Key.UpArrow {root.choice=mod(root.choice+(e.text==Key.DownArrow?1:2),3);return accept;}
+                if e.text==Key.Return {root.preset(root.choice);return accept;}
+            }
+            if e.text==Key.Escape || (e.modifiers.control && e.text=="w") {root.dismiss();return accept;}
+            if e.text==" " {root.space=true;return accept;}
+            if e.modifiers.control && e.text=="c" {root.copy-image();return accept;}
             if e.text=="e" {root.edit();return accept;}
-            if e.text=="c" {root.sample(mouse.mouse-x/root.width,mouse.mouse-y/root.height,true);return accept;}
+            if e.text=="c" {root.sample((mouse.mouse-x - photo.x)/photo.width,(mouse.mouse-y - photo.y)/photo.height,true);return accept;}
             if e.text==Key.UpArrow {root.alpha=min(1,root.alpha + 0.1);return accept;}
             if e.text==Key.DownArrow {root.alpha=max(0.1,root.alpha - 0.1);return accept;}
             return reject;
         }
     }
     mouse := TouchArea {
+        mouse-cursor:root.space?grab:move;
         pointer-event(e)=>{
-            if e.kind==PointerEventKind.down && e.button==PointerEventButton.left {root.drag();}
-            if e.kind==PointerEventKind.down && e.button==PointerEventButton.right {root.dismiss();}
+            if e.kind==PointerEventKind.down && e.button==PointerEventButton.left {
+                if root.menu {root.menu=false;}else if root.space {root.start-x=root.dx;root.start-y=root.dy;}else{root.drag();}
+            }
         }
-        moved=>{root.sample(self.mouse-x/root.width,self.mouse-y/root.height,false);}
-        scroll-event(e)=>{root.zoom(e.delta-y / 1px);return accept;}
+        moved=>{
+            if root.space && self.pressed {root.pan(root.start-x+self.mouse-x - self.pressed-x,root.start-y+self.mouse-y - self.pressed-y);}
+            root.sample((self.mouse-x - photo.x)/photo.width,(self.mouse-y - photo.y)/photo.height,false);
+        }
+        scroll-event(e)=>{if e.modifiers.control || e.modifiers.meta {root.zoom(e.delta-y/1px);}else{root.pan(root.dx+e.delta-x,root.dy+e.delta-y);}return accept;}
     }
-    if mouse.has-hover:Rectangle {
-        width:100%;height:100%;border-width:1px;border-color:#56c4ff;
-        if root.width>190px && root.height>70px:Rectangle {
-            x:4px;y:root.height - 28px;width:min(280px,root.width - 8px);height:24px;border-radius:5px;background:#121b2ada;
-            Text {text:root.color-hex+Locale.label("  C 取色   E 编辑   ↑↓ 透明度","  C Color  E Edit  ↑↓ Opacity");font-size:12px;color:white;horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
+    private property<bool> hover:menu || mouse.has-hover || controls.has-hover || zoomer.has-hover;
+    if root.hover: Rectangle {width:100%;height:100%;border-width:1px;border-color:#fff9;}
+    controls:=TouchArea {
+        x:max(0px,root.width - self.width - 6px);y:6px;width:min(root.width,142px);height:36px;
+        if root.hover:Hud {
+            HorizontalLayout {spacing:2px;padding:2px;
+                if root.width>146px:Glyph {icon:@image-url("icons/copy.svg");hint:"复制";trigger=>{root.copy-image();}}
+                if root.width>146px:Glyph {icon:@image-url("icons/pencil.svg");hint:"编辑";trigger=>{root.edit();}}
+                Glyph {icon:root.pinned?@image-url("icons/pin-off.svg"):@image-url("icons/pin.svg");hint:root.pinned?"取消置顶":"置顶";trigger=>{root.pinned=!root.pinned;}}
+                Glyph {icon:@image-url("icons/x.svg");hint:"关闭";trigger=>{root.dismiss();}}
+            }
         }
     }
+    zoomer:=TouchArea {
+        y:max(0px,root.height - 44px);width:132px;height:36px;
+        if root.hover && root.height>92px && root.width>140px:Hud {
+            HorizontalLayout {padding:2px;spacing:1px;
+                Glyph {icon:@image-url("icons/minus.svg");hint:"缩小";trigger=>{root.zoom(-1);}}
+                Rectangle {horizontal-stretch:1;
+                    Text {text:root.percent+"%";color:white;font-size:12px;horizontal-alignment:center;vertical-alignment:center;}
+                    TouchArea {clicked=>{root.menu=!root.menu;root.choice=root.mode;keys.focus();}}
+                }
+                Glyph {icon:@image-url("icons/plus.svg");hint:"放大";trigger=>{root.zoom(1);}}
+            }
+        }
+    }
+    if root.menu:Hud {width:140px;height:100px;y:max(0px,root.height - 148px);
+        for name[i] in ["适应宽度","适应图片","实际大小"]:Rectangle {
+            x:4px;y:4px+i*31px;width:132px;height:30px;border-radius:7px;background:it.has-hover || root.choice==i?#fff2:transparent;
+            Text {x:8px;text:(root.mode==i?"✓  ":"     ")+name;color:white;font-size:12px;vertical-alignment:center;}
+            it:=TouchArea {clicked=>{root.preset(i);}}
+        }
+    }
+    if root.hover && root.width>328px:Text {x:8px;y:root.height - 28px;text:root.color-hex;color:white;stroke:#000;stroke-width:1px;font-size:12px;}
 }

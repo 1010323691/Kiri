@@ -11,11 +11,13 @@ use std::{
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
+mod grid;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac;
 mod rows;
 
 thread_local! {
+    static VIEW:RefCell<Option<Library>>=const{RefCell::new(None)};
     static WINDOW:RefCell<Option<Library>>=const{RefCell::new(None)};
     static SEARCH:slint::Timer=Default::default();
     static RECOVERY:RefCell<Option<String>>=const{RefCell::new(None)};
@@ -105,11 +107,7 @@ pub fn open(overlay: &Overlay) {
     ui.on_action(move |key| {
         let ui = weak.unwrap();
         if key == "capture" {
-            if !movie::can_leave() {
-                return;
-            }
             let _ = ui.hide();
-            movie::close();
             ui.set_uid("".into());
             let shot = shot.clone();
             slint::Timer::single_shot(std::time::Duration::from_millis(45), move || {
@@ -122,27 +120,24 @@ pub fn open(overlay: &Overlay) {
         }
     });
     let weak = ui.as_weak();
+    grid::bind(&ui);
+    ui.on_select_band({
+        let weak = ui.as_weak();
+        move |x, y, end_x, end_y, stride| rows::band(&weak.unwrap(), x, y, end_x, end_y, stride)
+    });
     ui.on_toggle_row({
         let weak = weak.clone();
         move |idx| rows::toggle(&weak.unwrap(), idx as usize)
     });
     ui.on_select_asset(move |id| {
-        let ui = weak.unwrap();
-        if ui.get_uid() != id {
-            select(&ui, id.to_string());
+        let grid = weak.unwrap();
+        if let Err(e) = open_view(&grid, id.to_string()) {
+            grid.set_info(e.to_string().into());
         }
     });
     let weak = ui.as_weak();
-    let drag = ui.as_weak();
-    ui.on_reorder(move |i, x| movie::reorder(&drag.unwrap(), i, x));
-    ui.on_seek(move |t, exact| movie::seek(&weak.unwrap(), t, exact));
-    let weak = ui.as_weak();
     ui.window().on_close_requested(move || {
         let ui = weak.unwrap();
-        if !movie::can_leave() {
-            return slint::CloseRequestResponse::KeepWindowShown;
-        }
-        movie::close();
         ui.set_picture(Default::default());
         ui.set_uid("".into());
         ui.set_movie(false);
@@ -166,6 +161,77 @@ pub fn open(overlay: &Overlay) {
     WINDOW.with_borrow_mut(|slot| *slot = Some(ui.clone_strong()));
     reload(&ui);
 }
+pub(super) fn viewer() -> Option<Library> {
+    VIEW.with_borrow(|w| w.as_ref().map(ComponentHandle::clone_strong))
+}
+pub fn exporting() -> bool {
+    viewer().is_some_and(|w| w.get_busy())
+}
+fn close_view() -> bool {
+    let Some(view) = viewer() else { return true };
+    if !movie::can_leave() {
+        return false;
+    }
+    movie::close();
+    view.set_picture(Default::default());
+    view.set_uid("".into());
+    view.set_movie(false);
+    view.set_editing(false);
+    view.set_note("".into());
+    view.set_title_text("".into());
+    let _ = view.hide();
+    true
+}
+fn open_view(grid: &Library, id: String) -> Result<()> {
+    let view = if let Some(v) = viewer() {
+        v
+    } else {
+        let v = Library::new()?;
+        locale::init(v.global::<Locale>());
+        v.set_viewer(true);
+        v.set_can_video(true);
+        v.set_mac(cfg!(target_os = "macos"));
+        let weak = v.as_weak();
+        v.on_action(move |key| {
+            let ui = weak.unwrap();
+            if key == "close-view" {
+                close_view();
+                return;
+            }
+            if key == "thumbnails" {
+                return;
+            }
+            if let Err(e) = action(&ui, &key) {
+                ui.set_info(e.to_string().into());
+            }
+        });
+        let weak = v.as_weak();
+        v.on_reorder(move |i, x| movie::reorder(&weak.unwrap(), i, x));
+        let weak = v.as_weak();
+        v.on_seek(move |t, exact| movie::seek(&weak.unwrap(), t, exact));
+        v.window().on_close_requested(|| {
+            if close_view() {
+                slint::CloseRequestResponse::HideWindow
+            } else {
+                slint::CloseRequestResponse::KeepWindowShown
+            }
+        });
+        VIEW.replace(Some(v.clone_strong()));
+        v
+    };
+    if view.get_uid() != id.as_str() && !close_view() {
+        return Ok(());
+    }
+    view.global::<Locale>().set_language(locale::current());
+    view.set_section(grid.get_section());
+    view.set_location(grid.get_location());
+    view.show()?;
+    view.window().with_winit_window(|w| w.focus_window());
+    if view.get_uid() != id.as_str() {
+        select(&view, id);
+    }
+    Ok(())
+}
 fn filtered(lib: &AssetLibrary, query: &str, section: i32) -> Vec<CaptureAsset> {
     lib.search(query, section == 6)
         .into_iter()
@@ -184,27 +250,79 @@ fn title(a: &CaptureAsset) -> String {
     a.title.clone().unwrap_or_else(|| a.filename.clone())
 }
 fn reload(ui: &Library) {
-    movie::visibility(!ui.get_settings());
     let query = ui.get_query().to_string();
     let section = ui.get_section();
+    let (kind, stars, tag) = (
+        ui.get_kind(),
+        ui.get_stars(),
+        ui.get_tag_filter().to_string(),
+    );
     let epoch = EPOCH.with(|e| {
         e.set(e.get() + 1);
         e.get()
     });
     let weak = ui.as_weak();
-    ui.set_confirm_delete(false);
+
     send(move |ctx| {
         let root = ctx.root().display().to_string();
-        let items = filtered(ctx.library()?, &query, section);
+        let mut items = filtered(ctx.library()?, &query, section);
+        let mut tags = vec![String::from("全部标签")];
+        tags.extend(
+            items
+                .iter()
+                .flat_map(|a| a.tags.iter().cloned())
+                .collect::<std::collections::BTreeSet<_>>(),
+        );
+        if section != 5 && section != 7 {
+            items.retain(|a| {
+                (!stars || a.is_favorite)
+                    && (tag.is_empty() || a.tags.contains(&tag))
+                    && match kind {
+                        1 => a.kind == CaptureKind::Image,
+                        2 => a.kind == CaptureKind::Video,
+                        3 => a.kind == CaptureKind::Gif,
+                        _ => true,
+                    }
+            });
+        }
         let _ = weak.upgrade_in_event_loop(move |ui| {
             if EPOCH.with(Cell::get) != epoch || !ui.window().is_visible() {
                 return;
             }
+            ui.set_tags(slint::ModelRc::new(slint::VecModel::from(
+                tags.into_iter()
+                    .map(Into::into)
+                    .collect::<Vec<slint::SharedString>>(),
+            )));
             ui.set_location(root.clone().into());
             ui.set_info(RECOVERY.take().unwrap_or(root).into());
-            let rows = items
+            let today = chrono::Local::now().date_naive();
+            let mut rows = items
                 .iter()
                 .map(|a| AssetRow {
+                    summary: a
+                        .ocr_text
+                        .as_deref()
+                        .or(a.qr_text.as_deref())
+                        .unwrap_or_default()
+                        .chars()
+                        .take(180)
+                        .collect::<String>()
+                        .into(),
+                    day: chrono::DateTime::from_timestamp_millis(a.created_at as i64)
+                        .map(|d| {
+                            let day = d.with_timezone(&chrono::Local).date_naive();
+                            match (today - day).num_days() {
+                                0 => locale::translate("今天", "Today"),
+                                1 => locale::translate("昨天", "Yesterday"),
+                                _ => day.to_string().into(),
+                            }
+                        })
+                        .unwrap_or_default(),
+                    top: 0.,
+                    column: 0,
+                    group_count: 0,
+                    tags: a.tags.join(" · ").into(),
                     picked: false,
                     thumb: Default::default(),
                     uid: a.id.to_string().into(),
@@ -227,19 +345,20 @@ fn reload(ui: &Library) {
                     movie: a.kind == CaptureKind::Video,
                 })
                 .collect::<Vec<_>>();
+            ui.set_grid_height(grid::layout(
+                &mut rows,
+                ui.get_columns() as usize,
+                matches!(ui.get_section(), 5 | 7),
+            ));
             rows::reset(&ui);
             ui.set_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
             rows::schedule(&ui);
-            if let Some(a) = items
-                .iter()
-                .find(|a| a.id.to_string() == ui.get_uid().as_str())
+            if let Some(view) = viewer().filter(|v| v.window().is_visible())
+                && let Some(a) = items
+                    .iter()
+                    .find(|a| a.id.to_string() == view.get_uid().as_str())
             {
-                describe(&ui, a);
-            } else {
-                select(
-                    &ui,
-                    items.first().map(|a| a.id.to_string()).unwrap_or_default(),
-                );
+                describe(&view, a);
             }
         });
         Ok(())
@@ -261,13 +380,15 @@ pub(super) fn select(ui: &Library, id: String) {
         return;
     }
     movie::close();
+    ui.set_editing(false);
     ui.set_uid(id.clone().into());
+    ui.set_info("".into());
     ui.set_picture(Default::default());
     ui.set_missing(false);
     ui.set_movie(false);
     ui.set_note("".into());
     ui.set_field("".into());
-    ui.set_confirm_delete(false);
+
     ui.set_title_text("".into());
     if id.is_empty() {
         return;
@@ -429,6 +550,13 @@ fn action(ui: &Library, key: &str) -> Result<()> {
         return rows::batch(ui, key);
     }
     match key {
+        "metadata" => {
+            open_view(ui, ui.get_uid().to_string())?;
+            if let Some(v) = viewer().filter(|v| v.get_uid() == ui.get_uid()) {
+                v.set_details(true);
+            }
+            return Ok(());
+        }
         "history" => {
             let id = Uuid::parse_str(&ui.get_uid())?;
             send(move |ctx| {
@@ -474,14 +602,14 @@ fn action(ui: &Library, key: &str) -> Result<()> {
                 settings::populate(ui);
                 startup(ui, None)?;
             }
-            movie::visibility(!ui.get_settings());
+
             return Ok(());
         }
         "apply" => {
             settings::apply(ui)?;
             ui.set_info("设置已保存".into());
             ui.set_settings(false);
-            movie::visibility(true);
+
             return Ok(());
         }
         "import" => {
@@ -498,14 +626,16 @@ fn action(ui: &Library, key: &str) -> Result<()> {
         }
         "migrate" => {
             ensure!(
-                !session::active() && !ui.get_busy() && !photo::is_open(),
+                !session::active() && !exporting() && !photo::is_open(),
                 "请先关闭编辑器或结束录制及导出"
             );
             if !movie::can_leave() {
                 return Ok(());
             }
             if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                movie::close();
+                if !close_view() {
+                    return Ok(());
+                }
                 ui.set_uid("".into());
                 ui.set_info("正在迁移素材库…".into());
                 send(move |ctx| {
@@ -529,10 +659,9 @@ fn action(ui: &Library, key: &str) -> Result<()> {
     }
     let id = Uuid::parse_str(&ui.get_uid())?;
     if matches!(key, "trash" | "delete") {
-        if !movie::can_leave() {
+        if viewer().is_some_and(|v| v.get_uid() == ui.get_uid()) && !close_view() {
             return Ok(());
         }
-        movie::close();
         ui.set_uid("".into());
     }
     let destination = if key == "save-as" {
@@ -544,6 +673,20 @@ fn action(ui: &Library, key: &str) -> Result<()> {
     };
     let input = ui.get_field().trim().to_string();
     let op = key.to_owned();
+    let submit = move || asset_action(id, op, destination, input);
+    if key == "delete" {
+        feedback::confirm(
+            "永久删除",
+            "永久删除这项素材？此操作无法撤销。",
+            "永久删除",
+            submit,
+        )?;
+    } else {
+        submit();
+    }
+    Ok(())
+}
+pub(super) fn asset_action(id: Uuid, op: String, destination: Option<PathBuf>, input: String) {
     send(move |ctx| {
         let lib = ctx.library_mut()?;
         let a = lib.asset_by_id(&id).context("素材不存在")?.clone();
@@ -601,7 +744,6 @@ fn action(ui: &Library, key: &str) -> Result<()> {
         let _ = slint::invoke_from_event_loop(refresh);
         Ok(())
     });
-    Ok(())
 }
 
 #[cfg(test)]

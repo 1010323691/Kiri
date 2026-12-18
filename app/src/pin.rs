@@ -1,5 +1,5 @@
 use super::*;
-use std::cell::Cell;
+
 // Pins own only the rendered crop. Never retain a capture or its GPU texture.
 pub fn show(data: image::RgbaImage) -> Result<(), slint::PlatformError> {
     let pin = Pin::new()?;
@@ -25,16 +25,17 @@ pub fn show(data: image::RgbaImage) -> Result<(), slint::PlatformError> {
         }
     });
     let weak = pin.as_weak();
-    let factor = Cell::new(1f32);
-    pin.on_zoom(move |delta| {
-        let Some(pin) = weak.upgrade() else {
-            return;
-        };
-        let next = (factor.get() * if delta > 0. { 1.1 } else { 1. / 1.1 }).clamp(0.125, 4.);
-        factor.set(next);
-        let scaled = |v: u32| ((v as f32 * next).round() as u32).max(1);
-        pin.window()
-            .set_size(slint::PhysicalSize::new(scaled(width), scaled(height)));
+    pin.window().on_winit_window_event(move |_, event| {
+        if let slint::winit_030::winit::event::WindowEvent::ScaleFactorChanged {
+            scale_factor,
+            ..
+        } = event
+        {
+            if let Some(pin) = weak.upgrade() {
+                pin.set_dpi(*scale_factor as f32);
+            }
+        }
+        slint::winit_030::EventResult::Propagate
     });
     let data = Arc::new(data);
     let snapshot = data.clone();
@@ -69,5 +70,7 @@ pub fn show(data: image::RgbaImage) -> Result<(), slint::PlatformError> {
             }
         })
     });
-    pin.show()
+    pin.show()?;
+    pin.set_dpi(pin.window().scale_factor());
+    Ok(())
 }

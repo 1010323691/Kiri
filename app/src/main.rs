@@ -5,6 +5,7 @@ mod macos;
 slint::include_modules!();
 mod appearance;
 mod commands;
+mod feedback;
 mod library;
 mod locale;
 mod movie;
@@ -180,6 +181,8 @@ fn receive(ui: &Overlay, reply: Reply) {
                     });
                 });
             }
+            ui.set_mode(commands::mode());
+            ui.set_magnify(true);
             ui.set_frame(image);
             ui.set_tool("move".into());
             ui.set_status(locale::translate(
@@ -211,7 +214,7 @@ fn receive(ui: &Overlay, reply: Reply) {
             // Request a fresh native drawable after visibility has settled, even
             // for a stationary pointer. Never revive a cancelled generation.
             #[cfg(target_os = "macos")]
-            for ms in [1, 8, 16, 32] {
+            for ms in [12, 48] {
                 let weak = ui.as_weak();
                 slint::Timer::single_shot(std::time::Duration::from_millis(ms), move || {
                     if desktop(|d| d.sessions.accepts(id))
@@ -269,6 +272,8 @@ pub fn close(ui: &Overlay) {
     ui.set_dimensions(false);
     ui.set_typing(false);
     ui.set_content(Default::default());
+    ui.set_can_undo(false);
+    ui.set_can_redo(false);
     ui.set_selected(false);
     ui.set_drawing(false);
     ui.set_magnify(false);
@@ -301,6 +306,8 @@ fn paint(ui: &Overlay, a: &Active) {
     ui.set_status(format!("{} × {}    {}", r.w, r.h, a.color).into());
 }
 fn refresh_marks(ui: &Overlay, a: &mut Active) {
+    ui.set_can_undo(!a.marks.is_empty());
+    ui.set_can_redo(!a.redo.is_empty());
     a.revision = a.revision.wrapping_add(1);
     if let Some(rect) = a.selection.rect() {
         // Rasterize only committed edits. Keep at most one in-flight job per
@@ -308,7 +315,11 @@ fn refresh_marks(ui: &Overlay, a: &mut Active) {
         if a.marks.iter().any(|m| {
             matches!(
                 m,
-                Mark::Mask(..) | Mark::Text(..) | Mark::Label(..) | Mark::Styled(..)
+                Mark::Mask(..)
+                    | Mark::Bubble(..)
+                    | Mark::Text(..)
+                    | Mark::Label(..)
+                    | Mark::Styled(..)
             )
         }) {
             let Some(frame) = a.pixels.clone() else {
@@ -426,7 +437,7 @@ fn pointer(ui: &Overlay, kind: i32, x: i32, y: i32) {
                         _ => Mark::Box(PxRect::from_corners(start, end)),
                     };
                     if kind == 2 {
-                        if matches!(tool.as_str(), "text" | "watermark" | "callout") {
+                        if matches!(tool.as_str(), "text" | "bubble" | "watermark" | "callout") {
                             let scale = ui.window().scale_factor();
                             let mut r = PxRect::from_corners(start, end);
                             if r.w < (30. * scale) as i32 || r.h < (24. * scale) as i32 {
@@ -512,7 +523,14 @@ fn begin_read(ui: &Overlay) {
             && d.jobs.capture.try_send(Job::Read(id, t.clone())).is_err()
         {
             a.read = Some(id);
-            ui.window().request_redraw();
+            let weak = ui.as_weak();
+            slint::Timer::single_shot(std::time::Duration::from_millis(8), move || {
+                if desktop(|d| d.sessions.accepts(id))
+                    && let Some(ui) = weak.upgrade()
+                {
+                    begin_read(&ui);
+                }
+            });
         }
     });
 }
@@ -537,6 +555,10 @@ fn flush(ui: &Overlay) {
     }
 }
 fn action(ui: &Overlay, key: &str) {
+    if key == "choose-mode" {
+        commands::choose(ui.get_mode());
+        return;
+    }
     if matches!(key, "size" | "resize" | "dismiss-size" | "full-screen") {
         desktop(|d| {
             let Some(a) = d.active.as_mut() else { return };
@@ -591,7 +613,9 @@ fn action(ui: &Overlay, key: &str) {
                     .marks
                     .iter()
                     .filter_map(|m| {
-                        if let Mark::Text(_, s, _) | Mark::Label(_, s, ..) = m.base() {
+                        if let Mark::Text(_, s, _) | Mark::Bubble(_, s, _) | Mark::Label(_, s, ..) =
+                            m.base()
+                        {
                             Some(s.encode_utf16().count())
                         } else {
                             None
@@ -604,6 +628,7 @@ fn action(ui: &Overlay, key: &str) {
                 }
                 let size = 18. * ui.window().scale_factor();
                 let mark = match ui.get_tool().as_str() {
+                    "bubble" => Mark::Bubble(r, s, size),
                     "watermark" => Mark::Label(r, s, size, None),
                     "callout" => Mark::Label(
                         r,
@@ -677,8 +702,8 @@ fn action(ui: &Overlay, key: &str) {
             return false;
         }
         match key {
-            "rect" | "line" | "arrow" | "ink" | "text" | "callout" | "watermark" | "mosaic"
-            | "blur" => {
+            "rect" | "line" | "arrow" | "ink" | "text" | "bubble" | "callout" | "watermark"
+            | "mosaic" | "blur" => {
                 ui.set_tool(key.into());
             }
             "move" if a.marks.is_empty() => {
@@ -761,6 +786,7 @@ fn bind(ui: &Overlay) {
     #[cfg(target_os = "macos")]
     let weak = ui.as_weak();
     ui.on_start(move || {
+        feedback::dismiss();
         if session::active() {
             return;
         }
@@ -859,24 +885,23 @@ fn bind(ui: &Overlay) {
                             probe_content(signature);
                         }
                     }
-                    let ticket = desktop(|d| {
-                        d.active
-                            .as_ref()
-                            .filter(|a| !a.revealed || a.read.is_some())
-                            .map(|a| a.ticket)
-                    });
+                    let ticket =
+                        desktop(|d| d.active.as_ref().filter(|a| !a.revealed).map(|a| a.ticket));
                     if let Some(id) = ticket {
                         let _ = weak.upgrade_in_event_loop(move |ui| {
                             if !desktop(|d| d.sessions.accepts(id)) {
                                 return;
                             }
-                            ui.window().with_winit_window(|w| macos::stage(w, true));
-                            desktop(|d| {
-                                if let Some(a) = d.active.as_mut() {
-                                    a.revealed = true;
-                                }
-                            });
-                            begin_read(&ui);
+                            // Several drawables can finish before the event loop drains.
+                            // Submit layer visibility once per session, before any readback.
+                            if desktop(|d| {
+                                d.active
+                                    .as_mut()
+                                    .is_some_and(|a| !std::mem::replace(&mut a.revealed, true))
+                            }) {
+                                ui.window().with_winit_window(|w| macos::stage(w, true));
+                                begin_read(&ui);
+                            }
                         });
                     }
                 }
@@ -1018,7 +1043,19 @@ pub fn check_library() -> anyhow::Result<()> {
         slint::TimerMode::Repeated,
         Duration::from_millis(250),
         move || {
-            let ui = weak.unwrap();
+            let grid = weak.unwrap();
+            if matches!(step, 0 | 4 | 7 | 9)
+                && grid.get_rows().row_count() > 0
+                && (step != 4 || grid.get_rows().row_count() == 1)
+                && library::viewer().is_none_or(|v| v.get_uid().is_empty())
+            {
+                grid.invoke_select_asset(grid.get_rows().row_data(0).unwrap().uid);
+            }
+            let Some(ui) = library::viewer() else {
+                waited += 1;
+                assert!(waited <= 120, "no viewer");
+                return;
+            };
             waited += 1;
             if waited > 120 {
                 panic!("library timeout at {step}: {}", ui.get_info());
@@ -1069,16 +1106,17 @@ pub fn check_library() -> anyhow::Result<()> {
                     assert_eq!(ui.get_export_jobs().row_count(), 1);
                     step = 14;
                 }
-                14 if !ui.get_busy() && ui.get_rows().row_count() == 5 => {
+                14 if !ui.get_busy() && grid.get_rows().row_count() == 5 => {
                     assert!(ui.get_movie());
                     step = 3;
                 }
                 3 => {
-                    ui.set_query("示例".into());
-                    ui.invoke_action("search".into());
+                    ui.invoke_action("close-view".into());
+                    grid.set_query("示例".into());
+                    grid.invoke_action("search".into());
                     step = 4;
                 }
-                4 if ui.get_rows().row_count() == 1 && ui.get_picture().size().width > 0 => {
+                4 if grid.get_rows().row_count() == 1 && ui.get_picture().size().width > 0 => {
                     assert!(ui.get_title_text().contains("示例"));
                     ui.invoke_action("photo".into());
                     step = 11;
@@ -1101,29 +1139,30 @@ pub fn check_library() -> anyhow::Result<()> {
                     ui.invoke_action("favorite".into());
                     step = 5;
                 }
-                5 if ui.get_rows().row_data(0).is_some_and(|a| a.favorite) => {
+                5 if grid.get_rows().row_data(0).is_some_and(|a| a.favorite) => {
                     ui.invoke_action("trash".into());
                     step = 6;
                 }
-                6 if ui.get_rows().row_count() == 0 => {
-                    ui.set_section(6);
-                    ui.invoke_action("reload".into());
+                6 if grid.get_rows().row_count() == 0 => {
+                    grid.set_section(6);
+                    grid.invoke_action("reload".into());
                     step = 7;
                 }
-                7 if ui.get_rows().row_count() == 1 => {
+                7 if grid.get_rows().row_count() == 1 => {
                     ui.invoke_action("trash".into());
                     step = 8;
                 }
-                8 if ui.get_rows().row_count() == 0 => {
-                    ui.set_section(0);
-                    ui.invoke_action("reload".into());
+                8 if grid.get_rows().row_count() == 0 => {
+                    grid.set_section(0);
+                    grid.invoke_action("reload".into());
                     step = 9;
                 }
                 9 if ui.get_picture().size().width > 0 => {
-                    ui.set_settings(true);
+                    grid.set_settings(true);
                     step = 10;
                 }
                 10 => {
+                    grid.hide().unwrap();
                     ui.hide().unwrap();
                     slint::quit_event_loop().unwrap();
                 }
