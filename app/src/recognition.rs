@@ -147,7 +147,7 @@ fn prepare(
     if let Some(shot) = overlay.as_ref().and_then(|w| w.upgrade()) {
         super::dismiss_overlay(&shot, false);
     }
-    ui.window().with_winit_window(|w| w.focus_window());
+    raise(&ui);
     let weak = ui.as_weak();
     let spawn = std::thread::Builder::new()
         .name("ocr-prepare".into())
@@ -189,8 +189,31 @@ fn present(
     locale::init(ui.global::<Locale>());
     bind_report(&ui, report, overlay, history, run);
     ui.show()?;
-    ui.window().with_winit_window(|w| w.focus_window());
+    raise(&ui);
     Ok(())
+}
+/// Bring the window to the front of the active app. Kiri is a tray
+/// (accessory) app, so winit's focus request alone can leave the window
+/// behind the app that becomes frontmost once the capture overlay hides.
+fn raise(ui: &Recognition) {
+    fn focus(ui: &Recognition) {
+        ui.window().with_winit_window(|w| {
+            #[cfg(target_os = "macos")]
+            macos::focus_capture(w);
+            #[cfg(not(target_os = "macos"))]
+            w.focus_window();
+        });
+    }
+    focus(ui);
+    // Repeat after the overlay's order-out has been processed.
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(30), move || {
+        if let Some(ui) = weak.upgrade()
+            && ui.window().is_visible()
+        {
+            focus(&ui);
+        }
+    });
 }
 fn bind_report(
     ui: &Recognition,
