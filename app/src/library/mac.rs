@@ -80,6 +80,7 @@ pub fn action(ui: &Library, key: &str) -> Result<()> {
     let mut ids = vec![];
     let mut file = None;
     match op.as_str() {
+        "ocr" => return recognition::start_asset(Uuid::parse_str(&picked)?, false),
         "project" | "releases" => {
             webbrowser::open(if op == "project" {
                 "https://github.com/1010323691/Kiri"
@@ -290,8 +291,8 @@ pub fn action(ui: &Library, key: &str) -> Result<()> {
                                             return Ok(());
                                         }
                                         "reveal" | "open" => return open(&path, op == "reveal"),
-                                        "ocr" | "qr" => {
-                                            return recognition::asset(asset, &path, op == "qr");
+                                        "qr" => {
+                                            return recognition::asset(asset, &path, true);
                                         }
                                         _ => bail!("未知操作"),
                                     }

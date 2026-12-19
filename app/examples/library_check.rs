@@ -7,5 +7,9 @@ fn main() -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("--toast") {
         return desktop::check_toast();
     }
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).as_deref() == Some("--ocr") {
+        return desktop::check_ocr();
+    }
     desktop::check_library()
 }

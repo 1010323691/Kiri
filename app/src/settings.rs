@@ -134,6 +134,77 @@ impl Keys {
         Ok(())
     }
 }
+// Carbon delivers hotkeys even if the capture panel loses keyboard focus.
+// Snapshot the ticket before queuing the event so a late Esc can't close
+// the next capture. Never unregister a shortcut owned by the user's bindings.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EscapeTarget {
+    Overlay(Ticket),
+    Scroll(uuid::Uuid),
+}
+#[cfg(target_os = "macos")]
+static ESCAPE: std::sync::Mutex<Option<(EscapeTarget, bool)>> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+fn escape_key() -> HotKey {
+    HotKey::new(None, global_hotkey::hotkey::Code::Escape)
+}
+
+#[cfg(target_os = "macos")]
+pub fn bind_escape(id: Ticket) {
+    bind_target(EscapeTarget::Overlay(id));
+}
+#[cfg(target_os = "macos")]
+pub fn bind_scroll_escape() {
+    bind_target(EscapeTarget::Scroll(uuid::Uuid::new_v4()));
+}
+#[cfg(target_os = "macos")]
+fn bind_target(id: EscapeTarget) {
+    KEYS.with_borrow(|slot| {
+        let Some(keys) = slot else { return };
+        let key = escape_key();
+        let owned = !keys.registered.contains(&Some(key));
+        if owned && keys.manager.register(key).is_err() {
+            // Another app may own Escape. Window-local interception still works.
+            return;
+        }
+        *ESCAPE.lock().unwrap() = Some((id, owned));
+    });
+}
+
+#[cfg(target_os = "macos")]
+pub fn unbind_escape() {
+    let binding = ESCAPE.lock().unwrap().take();
+    if let Some((_, true)) = binding {
+        KEYS.with_borrow(|slot| {
+            if let Some(keys) = slot {
+                let _ = keys.manager.unregister(escape_key());
+            }
+        });
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn dispatch_escape(weak: &slint::Weak<Overlay>) -> bool {
+    let binding = *ESCAPE.lock().unwrap();
+    if let Some((id, _)) = binding {
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if *ESCAPE.lock().unwrap() != binding {
+                return;
+            }
+            match id {
+                EscapeTarget::Overlay(ticket) if desktop(|d| d.sessions.accepts(ticket)) => {
+                    close(&ui)
+                }
+                EscapeTarget::Scroll(_) => session::control("cancel"),
+                _ => {}
+            }
+        });
+        return true;
+    }
+    false
+}
 pub fn install(root: &Path, ui: &Overlay) -> Result<()> {
     let dir = config(root);
     DIR.replace(dir.clone());
@@ -162,6 +233,12 @@ pub fn install(root: &Path, ui: &Overlay) -> Result<()> {
     )?;
     let weak = ui.as_weak();
     GlobalHotKeyEvent::set_event_handler(Some(move |ev: GlobalHotKeyEvent| {
+        #[cfg(target_os = "macos")]
+        if ev.id() == escape_key().id() && ev.state() == HotKeyState::Pressed {
+            if dispatch_escape(&weak) {
+                return;
+            }
+        }
         let _ = weak.upgrade_in_event_loop(move |ui| {
             let cmd = KEYS.with_borrow_mut(|slot| {
                 let keys = slot.as_mut()?;

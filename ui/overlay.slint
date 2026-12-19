@@ -272,7 +272,7 @@ export component Overlay inherits Window {
                 text<=>root.content;single-line:false;wrap:word-wrap;
                 font-size:18px;color:#ed364b;vertical-alignment:top;
                 key-pressed(e)=>{
-                    if e.text==Key.Escape {root.action("drop-text");return accept;}
+                    if e.text==Key.Escape {root.action("cancel");return accept;}
                     if e.modifiers.control && e.text==Key.Return {root.action("apply-text");return accept;}
                     return reject;
                 }

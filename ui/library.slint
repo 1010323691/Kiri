@@ -728,6 +728,7 @@ export component SessionPanel inherits Window {
     in property<bool> paused;
     in property<bool> busy;
     in property<bool> valid;
+    in property<bool> partial;
     in property<string> status;
     in property<image> preview;
     in-out property<bool> system;
@@ -813,7 +814,7 @@ export component SessionPanel inherits Window {
                 Rectangle {horizontal-stretch:1;}
                 Tool {dark:true;label:"取消";pressed=>{root.command("cancel");}}
                 Glyph {icon:@image-url("icons/pin.svg");hint:"贴图";enabled:!root.busy && root.valid;trigger=>{root.command("pin");}}
-                Tool {label:"完成";enabled:!root.busy && root.valid;pressed=>{root.command("finish");}}
+                Tool {label:root.partial?"保存已拼接":"完成";enabled:!root.busy && root.valid;pressed=>{root.command("finish");}}
             }
         }
     }
@@ -1015,7 +1016,7 @@ export component Recognition inherits Window {
             if root.running:Tool {label:"取消识别";pressed=>{root.action("stop-ocr");}}
             if !root.qr:Tool {label:"本地重识别";enabled:!root.pending;pressed=>{root.action("local");}}
             if root.history && root.corrected && !root.qr:Tool {label:"还原原文";enabled:!root.pending;pressed=>{root.action("restore-text");}}
-            if !root.qr:Tool {label:Locale.label("远程识别","Remote OCR");active:root.show-remote;enabled:!root.pending;pressed=>{root.show-remote=!root.show-remote;root.api-key="";}}
+            if !root.qr:Tool {label:Locale.label("远程识别","Remote OCR");active:root.show-remote;enabled:!root.pending;pressed=>{root.show-remote=!root.show-remote;root.api-key="";if root.show-remote {root.action("load-profiles");}}}
             if root.can-reselect:Tool {label:Locale.label("重新框选","Reselect");enabled:!root.pending;pressed=>{root.action("again");}}
             if root.can-open:Tool {label:Locale.label("打开链接","Open Link");pressed=>{root.action("link");}}
             if !root.history || !root.qr:Tool {label:root.history?(root.fresh!="" && root.result==root.fresh?"采用新识别":"保存修订"):root.qr?"收藏二维码":Locale.label("保存到历史","Save history");enabled:!root.pending && root.result!="";pressed=>{root.action("save");}}

@@ -157,7 +157,7 @@ thread_local! {
 pub fn tray(ui: &super::Overlay) {
     use slint::ComponentHandle;
     unsafe extern "C" {
-        fn kiri_tray(cb: extern "C" fn(i32));
+        fn kiri_tray(cb: extern "C" fn(i32), visible: extern "C" fn() -> u32);
     }
     extern "C" fn event(tag: i32) {
         TRAY_UI.with_borrow(|slot| {
@@ -169,7 +169,7 @@ pub fn tray(ui: &super::Overlay) {
         });
     }
     TRAY_UI.with_borrow_mut(|slot| *slot = Some(ui.as_weak()));
-    unsafe { kiri_tray(event) }
+    unsafe { kiri_tray(event, super::session::tray_commands) }
     localize_menu();
 }
 
@@ -193,12 +193,13 @@ pub fn localize_menu() {
     for (index, (zh, en)) in [
         ("打开素材库", "Open Library"),
         ("截图", "Screenshot"),
-        ("暂停 / 继续", "Pause / Resume"),
+        ("暂停录屏", "Pause recording"),
         ("结束并保存", "Stop and save"),
         ("取消长图", "Cancel scrolling capture"),
         ("退出 Kiri Slint", "Quit Kiri Slint"),
         ("录屏", "Record"),
         ("文字识别", "Text Recognition"),
+        ("继续录屏", "Resume recording"),
     ]
     .into_iter()
     .enumerate()

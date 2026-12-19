@@ -291,7 +291,12 @@ fn show(mut sheet: Sheet) -> Result<()> {
             } else {
                 None
             };
-            let ocr = key == "editor-ocr";
+            if key == "editor-ocr" {
+                if let Err(e) = recognition::start(None, move || Ok(sheet.render()?.rendered)) {
+                    ui.set_info(format!("无法打开识别窗口：{e}").into());
+                }
+                return;
+            }
             let copy = key == "copy";
             let queue = desktop(|d| d.jobs.output.clone());
             let weak = ui.as_weak();
@@ -306,20 +311,6 @@ fn show(mut sheet: Sheet) -> Result<()> {
                         return Ok(None);
                     }
                     let png = render::png(&rendered)?;
-                    if ocr {
-                        let text = recognition::recognize(
-                            &png,
-                            &std::sync::atomic::AtomicBool::new(false),
-                        )?;
-                        return Ok(Some(recognition::Report {
-                            width: rendered.width(),
-                            height: rendered.height(),
-                            codes: vec![],
-                            png,
-                            qr: false,
-                            text,
-                        }));
-                    }
                     if let Some(path) = dest {
                         let target = path?;
                         // Serialize the final write with library migration. Only this

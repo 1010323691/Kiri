@@ -251,8 +251,17 @@ fn receive(ui: &Overlay, reply: Reply) {
 }
 
 pub fn close(ui: &Overlay) {
+    dismiss_overlay(ui, true);
+}
+
+fn dismiss_overlay(ui: &Overlay, _restore: bool) {
     #[cfg(target_os = "macos")]
-    macos::restore_origin();
+    {
+        settings::unbind_escape();
+        if _restore {
+            macos::restore_origin();
+        }
+    }
     ui.window().with_winit_window(|w| {
         w.set_visible(false);
     });
@@ -708,6 +717,30 @@ fn action_at(ui: &Overlay, key: &str, pixel: (i32, i32)) {
         ui.global::<Brush>()
             .invoke_adjust("blur".into(), (key == "blur") as i32);
     }
+    if key == "ocr" {
+        let input = desktop(|d| {
+            let a = d.active.as_mut()?;
+            if a.scan.is_some() {
+                return None;
+            }
+            let rect = a.selection.rect().filter(|r| !r.is_empty())?;
+            let Some(data) = &a.pixels else {
+                a.deferred = Some((key.to_owned(), pixel));
+                ui.set_status("正在读取选区…".into());
+                return None;
+            };
+            Some((data.clone(), rect, a.marks.clone()))
+        });
+        if let Some((frame, rect, marks)) = input {
+            let scale = ui.window().scale_factor();
+            if let Err(e) = recognition::start(Some(ui.as_weak()), move || {
+                Ok(render::Export::crop(&frame, rect, &marks, scale)?.rendered)
+            }) {
+                ui.set_status(format!("无法打开识别窗口：{e}").into());
+            }
+        }
+        return;
+    }
     let done = desktop(|d| {
         let Some(a) = d.active.as_mut() else {
             return false;
@@ -736,7 +769,7 @@ fn action_at(ui: &Overlay, key: &str, pixel: (i32, i32)) {
                 }
                 refresh_marks(ui, a);
             }
-            "done" | "color" | "ocr" | "qr" | "pin" => {
+            "done" | "color" | "qr" | "pin" => {
                 let Some(data) = &a.pixels else {
                     a.deferred = Some((key.to_owned(), pixel));
                     return false;
@@ -748,14 +781,13 @@ fn action_at(ui: &Overlay, key: &str, pixel: (i32, i32)) {
                     let Some(rect) = a.selection.rect().filter(|r| !r.is_empty()) else {
                         return false;
                     };
-                    if matches!(key, "qr" | "ocr") {
+                    if key == "qr" {
                         let cancelled = Arc::new(AtomicBool::new(false));
                         let request = work::Scan {
                             ticket: a.ticket,
                             cancelled: cancelled.clone(),
                             rect,
                             frame: data.clone(),
-                            qr: key == "qr",
                             marks: a.marks.clone(),
                             scale: ui.window().scale_factor(),
                         };
@@ -816,6 +848,7 @@ fn bind(ui: &Overlay) {
                 d.loading = d.jobs.capture.try_send(Job::Grab(id, display)).is_ok();
                 #[cfg(target_os = "macos")]
                 if d.loading {
+                    settings::bind_escape(id);
                     weak.unwrap()
                         .window()
                         .with_winit_window(|w| macos::stage(w, false));
@@ -873,6 +906,27 @@ fn bind(ui: &Overlay) {
     ui.window().on_winit_window_event(move |_, event| {
         use slint::winit_030::{EventResult, winit::event::WindowEvent};
         match event {
+            WindowEvent::KeyboardInput { event, .. }
+                if matches!(
+                    event.physical_key,
+                    slint::winit_030::winit::keyboard::PhysicalKey::Code(
+                        slint::winit_030::winit::keyboard::KeyCode::Escape
+                    )
+                ) || matches!(
+                    event.logical_key,
+                    slint::winit_030::winit::keyboard::Key::Named(
+                        slint::winit_030::winit::keyboard::NamedKey::Escape
+                    )
+                ) =>
+            {
+                if event.state.is_pressed()
+                    && !event.repeat
+                    && desktop(|d| d.loading || d.active.is_some())
+                {
+                    close(&weak.unwrap());
+                }
+                return EventResult::PreventDefault;
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 let origin = position.x == 0.0 && position.y == 0.0;
                 let ui = weak.unwrap();
@@ -1206,6 +1260,53 @@ pub fn check_library() -> anyhow::Result<()> {
 pub fn check_region() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let _ui = initialize(temp.path().to_owned())?;
+    if std::env::args().any(|a| a == "--scroll-check") {
+        if std::env::var_os("KIRI_DEV_LIBRARY").is_some() {
+            settings::install(temp.path(), &_ui)?;
+        }
+        let long = std::env::args().any(|a| a == "--long-card");
+        let moving = std::env::args().any(|a| a == "--moving-card");
+        macos::remember_origin();
+        session::open(
+            if moving {
+                PxRect::new(720, 480, 2400, 1200)
+            } else {
+                PxRect::new(1793, 985, 255, 191)
+            },
+            (3840, 2160, macos::target()),
+            true,
+        )?;
+        let ready = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = ready.clone();
+        let overlay = _ui.as_weak();
+        let start = std::time::Instant::now();
+        let timer = slint::Timer::default();
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(50),
+            move || {
+                if !session::active() || start.elapsed().as_secs() > if long { 18 } else { 8 } {
+                    let _ = slint::quit_event_loop();
+                } else if (!moving || start.elapsed().as_secs() >= if long { 12 } else { 4 })
+                    && session::scroll_ready()
+                    && !flag.replace(true)
+                {
+                    if moving {
+                        assert!(settings::dispatch_escape(&overlay));
+                    } else {
+                        session::control("cancel");
+                    }
+                }
+            },
+        );
+        slint::run_event_loop_until_quit()?;
+        anyhow::ensure!(ready.get() && !session::active(), "scroll panel failed");
+        eprintln!("scroll panel ready and cancelled");
+        if moving {
+            return Ok(());
+        }
+        return std::thread::spawn(session::check_region).join().unwrap();
+    }
     let control = SessionPanel::new()?;
     control.show()?;
     let t = std::thread::spawn(|| {
@@ -1238,5 +1339,77 @@ pub fn check_toast() -> anyhow::Result<()> {
         slint::quit_event_loop().unwrap();
     });
     slint::run_event_loop_until_quit()?;
+    Ok(())
+}
+
+#[cfg(all(feature = "probe", target_os = "macos"))]
+pub fn check_ocr() -> anyhow::Result<()> {
+    use std::time::{Duration, Instant};
+    let temp = tempfile::tempdir()?;
+    let _overlay = initialize(temp.path().join("library"))?;
+    let timer = slint::Timer::default();
+    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let passed = done.clone();
+    let mut active: Option<(slint::Weak<Recognition>, Instant)> = None;
+    let mut round = 0;
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(15),
+        move || {
+            if let Some((window, start)) = &active {
+                let Some(ui) = window.upgrade() else {
+                    slint::quit_event_loop().unwrap();
+                    return;
+                };
+                if start.elapsed() > Duration::from_secs(10) || !ui.window().is_visible() {
+                    slint::quit_event_loop().unwrap();
+                    return;
+                }
+                if ui.get_pending() {
+                    return;
+                }
+                eprintln!(
+                    "OCR {round} result_ms={} nonempty={}",
+                    start.elapsed().as_millis(),
+                    !ui.get_result().is_empty()
+                );
+                if ui.get_result().is_empty() {
+                    slint::quit_event_loop().unwrap();
+                    return;
+                }
+                ui.hide().unwrap();
+                active = None;
+                if round == 3 {
+                    passed.set(true);
+                    slint::quit_event_loop().unwrap();
+                }
+                return;
+            }
+            round += 1;
+            let now = Instant::now();
+            let slow = round == 1;
+            let w = recognition::start(None, move || {
+                if slow {
+                    std::thread::sleep(Duration::from_millis(600));
+                }
+                Ok(image::load_from_memory(include_bytes!(
+                    "../../src-tauri/tests/fixtures/linux-ocr.png"
+                ))?
+                .into_rgba8())
+            })
+            .unwrap();
+            let ui = w.upgrade().unwrap();
+            eprintln!(
+                "OCR {round} show_ms={} pending={} visible={}",
+                now.elapsed().as_millis(),
+                ui.get_pending(),
+                ui.window().is_visible()
+            );
+            assert!(ui.get_pending() && ui.window().is_visible());
+            active = Some((w, now));
+        },
+    );
+    slint::run_event_loop_until_quit()?;
+    anyhow::ensure!(done.get(), "OCR window failed");
     Ok(())
 }

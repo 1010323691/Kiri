@@ -99,8 +99,8 @@ pub fn run(ui: &Overlay, cmd: Command) {
     }
 }
 pub fn tray(ui: &Overlay, index: usize) {
-    if index == 2 || index == 3 {
-        session::control(if index == 2 { "pause" } else { "finish" });
+    if matches!(index, 2 | 3 | 8) {
+        session::control(if index == 3 { "finish" } else { "pause" });
         return;
     }
     if let Some(&cmd) = [
