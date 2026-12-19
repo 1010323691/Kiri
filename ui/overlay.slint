@@ -10,6 +10,8 @@ component Stroke inherits Path {
     commands:shape;
     stroke:#ed364b; stroke-width:2px;
     fill:transparent;
+    // Commands are in selection coordinates; never stretch them to the bounds.
+    fit:preserve;
 }
 
 export component Overlay inherits Window {
