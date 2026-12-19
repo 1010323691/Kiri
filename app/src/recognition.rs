@@ -147,7 +147,7 @@ fn prepare(
     if let Some(shot) = overlay.as_ref().and_then(|w| w.upgrade()) {
         super::dismiss_overlay(&shot, false);
     }
-    ui.window().with_winit_window(|w| w.focus_window());
+    raise(&ui);
     let weak = ui.as_weak();
     let spawn = std::thread::Builder::new()
         .name("ocr-prepare".into())
@@ -189,8 +189,31 @@ fn present(
     locale::init(ui.global::<Locale>());
     bind_report(&ui, report, overlay, history, run);
     ui.show()?;
-    ui.window().with_winit_window(|w| w.focus_window());
+    raise(&ui);
     Ok(())
+}
+/// Bring the window to the front of the active app. Kiri is a tray
+/// (accessory) app, so winit's focus request alone can leave the window
+/// behind the app that becomes frontmost once the capture overlay hides.
+fn raise(ui: &Recognition) {
+    fn focus(ui: &Recognition) {
+        ui.window().with_winit_window(|w| {
+            #[cfg(target_os = "macos")]
+            macos::focus_capture(w);
+            #[cfg(not(target_os = "macos"))]
+            w.focus_window();
+        });
+    }
+    focus(ui);
+    // Repeat after the overlay's order-out has been processed.
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(30), move || {
+        if let Some(ui) = weak.upgrade()
+            && ui.window().is_visible()
+        {
+            focus(&ui);
+        }
+    });
 }
 fn bind_report(
     ui: &Recognition,
@@ -203,11 +226,15 @@ fn bind_report(
     ui.set_corrected(history.as_ref().is_some_and(|v| v.3));
     ui.set_can_reselect(overlay.is_some());
     let stop = std::rc::Rc::new(RefCell::new(None::<Arc<AtomicBool>>));
+    let translation = std::rc::Rc::new(Translation::default());
+    ui.set_can_translate(!report.qr && translation::enabled());
     let token = stop.clone();
+    let pending = translation.clone();
     ui.window().on_close_requested(move || {
         if let Some(flag) = token.take() {
             flag.store(true, Ordering::Release)
         }
+        pending.cancel();
         slint::CloseRequestResponse::HideWindow
     });
     #[cfg(target_os = "macos")]
@@ -268,6 +295,22 @@ fn bind_report(
                 let n = report.codes.len();
                 at.set((i + if key == "prev" { n - 1 } else { 1 }) % n);
                 report.present(&ui, at.get());
+            }
+            "translate" if !report.qr && !ui.get_pending() => translation.start(&ui, &text),
+            "stop-translate" => {
+                translation.cancel();
+                ui.set_translating(false);
+                ui.set_status("已取消翻译".into());
+            }
+            "close-translation" => {
+                translation.cancel();
+                ui.set_translating(false);
+                ui.set_translation("".into());
+            }
+            "copy-translation" if !ui.get_translation().is_empty() => {
+                let text = ui.get_translation().to_string();
+                let ok = desktop(|d| d.jobs.output.try_send(Output::Text(text)).is_ok());
+                ui.set_status(if ok { "已提交复制译文" } else { "剪贴板忙，请重试" }.into());
             }
             "copy" => {
                 let ok = desktop(|d| d.jobs.output.try_send(Output::Text(text)).is_ok());
@@ -536,6 +579,8 @@ fn reject_unsafe_ocr_destinations_before_confirmation() {
 }
 #[cfg(target_os = "macos")]
 pub(super) mod profiles;
+mod translation;
+use translation::Translation;
 pub(super) fn recognize(png: &[u8], cancel: &AtomicBool) -> Result<String> {
     let exe = std::env::current_exe()?;
     #[cfg(target_os = "macos")]

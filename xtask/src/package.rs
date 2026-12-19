@@ -38,7 +38,7 @@ fn copy(source: impl AsRef<Path>, dest: impl AsRef<Path>, executable: bool) -> R
     let _ = executable;
     Ok(())
 }
-fn stage(dest: &Path, bin: &Path, runtime: &Path, win: bool) -> Result<()> {
+fn stage(dest: &Path, bin: &Path, runtime: &Path, translation: Option<&Path>, win: bool) -> Result<()> {
     copy(
         bin,
         dest.join(if win { "kiri-slint.exe" } else { "kiri-slint" }),
@@ -61,6 +61,17 @@ fn stage(dest: &Path, bin: &Path, runtime: &Path, win: bool) -> Result<()> {
     for (name, _) in prepare::MODELS {
         let file = Path::new("models").join(name);
         copy(runtime.join(&file), dest.join(&file), false)?;
+    }
+    if let Some(t) = translation {
+        let engine = translate::engine_name(if win { "windows" } else { "unix" });
+        copy(t.join(engine), dest.join(engine), true)?;
+        for name in ["translate-NOTICE.txt", "translate-LICENSE"] {
+            copy(t.join(name), dest.join(name), false)?;
+        }
+        for (name, _, _) in translate::MODELS {
+            let file = Path::new("models/translate").join(name);
+            copy(t.join(&file), dest.join(&file), false)?;
+        }
     }
     Ok(())
 }
@@ -138,6 +149,10 @@ Section "Uninstall"
  Delete "$INSTDIR\models\PP-OCRv6_small_rec.mnn"
  Delete "$INSTDIR\models\ppocr_keys_v6_small.txt"
  Delete "$INSTDIR\models\nbocr.exe"
+ Delete "$INSTDIR\kiri-translate.exe"
+ Delete "$INSTDIR\translate-NOTICE.txt"
+ Delete "$INSTDIR\translate-LICENSE"
+ RMDir /r "$INSTDIR\models\translate"
  RMDir "$INSTDIR\models"
  Delete "$INSTDIR\uninstall.exe"
  RMDir "$INSTDIR"
@@ -154,6 +169,12 @@ pub fn package(offline: bool) -> Result<()> {
     let win = cfg!(windows);
     let mac = cfg!(target_os = "macos");
     prepare::run(host, offline)?;
+    // Linux packages ship without local translation for now.
+    let translation = if cfg!(target_os = "linux") {
+        None
+    } else {
+        Some(translate::run(host, offline)?)
+    };
     let dir = Path::new("target/packages");
     fs::create_dir_all(dir)?;
     let out = tempfile::Builder::new().prefix("local-").tempdir_in(dir)?;
@@ -211,6 +232,7 @@ pub fn package(offline: bool) -> Result<()> {
             &payload,
             &bin,
             &Path::new("target/ocr-runtime").join(host),
+            translation.as_deref(),
             win,
         )?;
         if win {
@@ -252,10 +274,20 @@ fn packaging_never_includes_unlisted_files() -> Result<()> {
     for (file, _) in prepare::MODELS {
         fs::write(base.join("models").join(file), b"fixture")?;
     }
+    for name in ["kiri-translate.exe", "translate-NOTICE.txt", "translate-LICENSE"] {
+        fs::write(base.join(name), b"fixture")?;
+    }
+    for (file, _, _) in translate::MODELS {
+        let path = base.join("models/translate").join(file);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, b"fixture")?;
+    }
     for win in [true, false] {
         let dest = base.join(if win { "win" } else { "linux" });
-        stage(&dest, &base.join("test-app"), base, win)?;
+        stage(&dest, &base.join("test-app"), base, win.then_some(base), win)?;
         assert!(!dest.join("models/private.txt").exists());
+        assert_eq!(dest.join("kiri-translate.exe").exists(), win);
+        assert!(dest.join("models/translate/ja-en/vocab.spm").exists() == win);
         assert_eq!(dest.join("models/nbocr.exe").exists(), win);
         assert_eq!(dest.join("kiri-ocr-engine").exists(), !win);
     }

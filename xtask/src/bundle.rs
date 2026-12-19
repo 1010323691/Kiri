@@ -24,6 +24,7 @@ pub fn build(diagnostic: bool) -> Result<std::path::PathBuf> {
         "x86_64-apple-darwin"
     };
     prepare::run(triple, true)?;
+    let translation = translate::run(triple, true)?;
     let extra: &[&str] = if diagnostic {
         &["--features", "probe", "--example", "real_capture"]
     } else {
@@ -75,6 +76,17 @@ pub fn build(diagnostic: bool) -> Result<std::path::PathBuf> {
     let engine = mac.join("kiri-ocr-engine");
     fs::copy(runtime.join("kiri-ocr-engine"), &engine)?;
     sign(&id, &engine)?;
+    for (name, _, _) in translate::MODELS {
+        let file = Path::new("models/translate").join(name);
+        fs::create_dir_all(resources.join(&file).parent().unwrap())?;
+        fs::copy(translation.join(&file), resources.join(&file))?;
+    }
+    for name in ["translate-NOTICE.txt", "translate-LICENSE"] {
+        fs::copy(translation.join(name), resources.join(name))?;
+    }
+    let translator = mac.join("kiri-translate");
+    fs::copy(translation.join("kiri-translate"), &translator)?;
+    sign(&id, &translator)?;
     fs::write(
         app.join("Contents/Info.plist"),
         include_str!("../../platform/macos/Info.plist"),

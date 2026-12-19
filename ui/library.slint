@@ -163,6 +163,7 @@ export component Library inherits Window {
     in property<bool> missing;
     in-out property<bool> dock;
     in-out property<bool> index-ocr;
+    in-out property<bool> translate-ocr:true;
     in property<bool> can-video;
     in property<bool> playing;
     in property<float> watch:1;
@@ -635,13 +636,15 @@ export component Library inherits Window {
                 }
             }
             if root.settings-tab==2:Rectangle {
-                Boxed {height:70px;
-                    RowLabel {title:"搜索新截图里的文字";hint:"开启后，Kiri 会在本机识别新保存截图中的文字。";last:true;}
+                Boxed {height:140px;
+                    RowLabel {title:"搜索新截图里的文字";hint:"开启后，Kiri 会在本机识别新保存截图中的文字。";}
                     PrefSwitch {x:parent.width - 55px;y:24px;checked:root.index-ocr;toggle=>{root.index-ocr=!root.index-ocr;root.action("apply");}}
+                    RowLabel {y:70px;title:"本地翻译";hint:"在识别窗口把英文或日文译成中文，全程在本机完成。";last:true;}
+                    PrefSwitch {x:parent.width - 55px;y:94px;checked:root.translate-ocr;toggle=>{root.translate-ocr=!root.translate-ocr;root.action("apply");}}
                 }
-                Heading {y:114px;text:root.tab-labels[2];}
-                Tool {x:parent.width - 116px;width:116px;y:107px;label:"＋ 添加远程配置";pressed=>{root.profile-index=0;root.action("profile-select");root.profile-open=true;}}
-                ScrollView {y:153px;height:min(parent.height - 207px,76px*max(1,root.profiles.length)+2px);content-height:76px*max(1,root.profiles.length);content-width:self.visible-width;
+                Heading {y:184px;text:root.tab-labels[2];}
+                Tool {x:parent.width - 116px;width:116px;y:177px;label:"＋ 添加远程配置";pressed=>{root.profile-index=0;root.action("profile-select");root.profile-open=true;}}
+                ScrollView {y:223px;height:min(parent.height - 277px,76px*max(1,root.profiles.length)+2px);content-height:76px*max(1,root.profiles.length);content-width:self.visible-width;
                     for j in max(root.profiles.length,1):Boxed {
                         y:j*76px;height:75px;width:panel.width - 14px;
                         Rectangle {x:18px;width:15px;height:15px;border-radius:8px;border-width:1px;border-color:#111;
@@ -652,7 +655,7 @@ export component Library inherits Window {
                         if j>0:Tool {x:parent.width - 83px;width:64px;label:"编辑";pressed=>{root.profile-index=j;root.action("profile-select");root.profile-open=true;}}
                     }
                 }
-                Hint {y:min(parent.height - 38px,170px+76px*max(1,root.profiles.length));text:"使用远程识别时，每次发送图片前都会请你确认。";}
+                Hint {y:min(parent.height - 38px,240px+76px*max(1,root.profiles.length));text:"使用远程识别时，每次发送图片前都会请你确认。";}
             }
             if root.settings-tab==3:Rectangle {
                 Heading {text:root.tab-labels[3];}
@@ -977,6 +980,11 @@ export component Recognition inherits Window {
     in-out property<int> profile-index;
     in-out property<string> profile-name;
     in property<bool> running;
+    in property<bool> can-translate;
+    in property<bool> translating;
+    in property<string> translation;
+    in property<string> translation-caption;
+    in-out property<int> source-index;
 
     in property<bool> pending;
     in property<string> caption;
@@ -1011,9 +1019,21 @@ export component Recognition inherits Window {
         Rectangle {vertical-stretch:1;background:white;border-radius:8px;clip:true;
             TextEdit {x:6px;y:6px;width:parent.width - 12px;height:parent.height - 12px;text<=>root.result;read-only:root.pending || root.qr;wrap:word-wrap;}
         }
+        if root.translating || root.translation!="":VerticalLayout {spacing:6px;vertical-stretch:1;
+            HorizontalLayout {spacing:6px;height:30px;
+                Text {text:root.translation-caption;color:#111;vertical-alignment:center;font-size:13px;font-weight:600;horizontal-stretch:1;overflow:elide;}
+                ComboBox {width:92px;model:[Locale.label("自动","Auto"),Locale.label("英文","English"),Locale.label("日文","Japanese")];current-index<=>root.source-index;selected(_)=>{root.action("translate");}}
+                Tool {label:Locale.label("复制译文","Copy translation");enabled:root.translation!="" && !root.translating;pressed=>{root.action("copy-translation");}}
+                Tool {label:Locale.label("关闭","Close");pressed=>{root.action("close-translation");}}
+            }
+            Rectangle {vertical-stretch:1;background:white;border-radius:8px;clip:true;
+                TextEdit {x:6px;y:6px;width:parent.width - 12px;height:parent.height - 12px;text:root.translation;read-only:true;wrap:word-wrap;}
+            }
+        }
         Text {text:root.status;overflow:elide;color:#526987;height:20px;}
         HorizontalLayout {alignment:end;spacing:8px;
             if root.running:Tool {label:"取消识别";pressed=>{root.action("stop-ocr");}}
+            if root.can-translate && !root.qr:Tool {label:root.translating?Locale.label("取消翻译","Cancel"):Locale.label("翻译","Translate");enabled:root.translating || (!root.pending && root.result!="");pressed=>{root.action(root.translating?"stop-translate":"translate");}}
             if !root.qr:Tool {label:"本地重识别";enabled:!root.pending;pressed=>{root.action("local");}}
             if root.history && root.corrected && !root.qr:Tool {label:"还原原文";enabled:!root.pending;pressed=>{root.action("restore-text");}}
             if !root.qr:Tool {label:Locale.label("远程识别","Remote OCR");active:root.show-remote;enabled:!root.pending;pressed=>{root.show-remote=!root.show-remote;root.api-key="";if root.show-remote {root.action("load-profiles");}}}

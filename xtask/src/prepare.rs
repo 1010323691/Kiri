@@ -44,7 +44,7 @@ const BUILDS: &[(&str, &str, &str)] = &[
 fn valid(path: &Path, digest: &str) -> bool {
     fs::read(path).is_ok_and(|bytes| format!("{:x}", Sha256::digest(bytes)) == digest)
 }
-fn download(url: &str, path: &Path) -> Result<()> {
+pub(super) fn download(url: &str, path: &Path) -> Result<()> {
     ensure!(
         Command::new("curl")
             .args([
@@ -70,7 +70,7 @@ fn download(url: &str, path: &Path) -> Result<()> {
     );
     Ok(())
 }
-fn install(
+pub(super) fn install(
     path: &Path,
     legacy: &Path,
     digest: &str,

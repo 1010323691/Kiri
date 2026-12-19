@@ -67,7 +67,9 @@ For macOS capture, recording, focus, or permission work, sign with a stable
 identity (`KIRI_SIGNING_IDENTITY`; see `scripts/codesign-identity.sh`).
 `cargo xtask mac-bundle` builds a signed diagnostic app that needs a fresh
 directory in `KIRI_DEV_LIBRARY`; do not distribute it or let it replace the
-installed app. `./scripts/package-app.sh` still packages the legacy host. Do
+installed app. It bundles local translation from the offline cache, so run
+`cargo xtask translate <target>` once with network access first (`cargo xtask
+package` does this itself). `./scripts/package-app.sh` still packages the legacy host. Do
 not reset privacy permissions or use the user's capture library as test data.
 
 ## Pull requests
