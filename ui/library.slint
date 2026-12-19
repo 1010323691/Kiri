@@ -761,7 +761,7 @@ export component SessionPanel inherits Window {
     in property<int> tick:3;
     // Wide enough for "录制中 00:00" with Windows fonts; the setup panel
     // drops its microphone row where click highlighting is unavailable.
-    width:scrolling ? 306px : countdown ? 112px : started ? 300px : 436px;
+    width:scrolling ? 306px : countdown ? 112px : started ? (opaque ? 300px : 270px) : 436px;
     height:scrolling ? 256px : countdown ? 112px : started ? 44px : click-supported ? 204px : 166px;
     forward-focus:keys;
     keys:=FocusScope {

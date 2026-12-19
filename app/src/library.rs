@@ -732,6 +732,7 @@ fn action(ui: &Library, key: &str) -> Result<()> {
             }
             dialog = dialog.add_filter(ext.to_ascii_uppercase(), &[ext.as_str()]);
         }
+        #[cfg(not(target_os = "macos"))]
         if let Some(dir) = dirs::picture_dir() {
             dialog = dialog.set_directory(dir);
         }
