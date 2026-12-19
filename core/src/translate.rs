@@ -95,13 +95,16 @@ fn marker(line: &str) -> usize {
                 return 0;
             }
             match t[n..].chars().next() {
-                Some('.' | ')' | '、' | '．') if t[n + 1..].starts_with([' ', '\u{3000}']) || digits > 0 => {
-                    let rest = &t[n + 1..];
+                Some(d @ ('.' | ')' | '、' | '．')) => {
+                    let after = n + d.len_utf8();
+                    let rest = &t[after..];
                     let space = rest.len() - rest.trim_start().len();
-                    if digits > 0 && space == 0 && rest.starts_with(|c: char| c.is_ascii_digit()) {
+                    if digits == 0 && space == 0 {
+                        0
+                    } else if digits > 0 && space == 0 && rest.starts_with(|c: char| c.is_ascii_digit()) {
                         0 // 1.5, a number
                     } else {
-                        lead + n + 1 + space
+                        lead + after + space
                     }
                 }
                 _ => 0,
@@ -159,7 +162,8 @@ fn paragraphs(text: &str, source: Source) -> Vec<Option<Paragraph>> {
             && previous.is_some_and(|prev| {
                 let prev = prev.trim();
                 !ends_sentence(prev)
-                    && (width(prev) * 10 >= longest * 7
+                    // A wrapped line nearly fills the block; menus stay apart.
+                    && ((width(prev) >= 25 && width(prev) * 10 >= longest * 7)
                         || (source == Source::En
                             && (prev.ends_with([',', '-'])
                                 || body.starts_with(|c: char| c.is_lowercase()))))
@@ -193,14 +197,20 @@ fn paragraphs(text: &str, source: Source) -> Vec<Option<Paragraph>> {
     out
 }
 
+/// Names that are keys wherever a key is expected.
 const KEYS: &[&str] = &[
-    "enter", "return", "esc", "escape", "tab", "space", "spacebar", "backspace", "delete", "del",
-    "shift", "ctrl", "control", "alt", "option", "opt", "cmd", "command", "win", "fn", "home",
-    "end", "pageup", "pagedown", "insert", "ins", "capslock", "up", "down", "left", "right",
+    "enter", "esc", "escape", "tab", "spacebar", "backspace", "shift", "ctrl", "alt", "cmd",
+    "pageup", "pagedown", "capslock",
+];
+/// Key names that are also everyday words: protected only before "key",
+/// inside a combo or in Japanese text.
+const WORD_KEYS: &[&str] = &[
+    "return", "space", "delete", "del", "control", "option", "opt", "command", "win", "fn",
+    "home", "end", "insert", "ins", "up", "down", "left", "right",
 ];
 const PRESS: &[&str] = &[
     "press", "presses", "pressed", "pressing", "hit", "hits", "tap", "taps", "hold", "holding",
-    "release", "or", "and", "then", "/", "+",
+    "release", "or", "and", "then", "/", "+", "down",
 ];
 
 fn modifier_symbol(c: char) -> bool {
@@ -213,8 +223,11 @@ fn function_key(word: &str) -> bool {
         && b[1..].iter().all(u8::is_ascii_digit)
         && word[1..].parse::<u8>().is_ok_and(|n| (1..=24).contains(&n))
 }
-fn key_name(word: &str) -> bool {
+fn strong_key(word: &str) -> bool {
     KEYS.contains(&word.to_ascii_lowercase().as_str()) || function_key(word)
+}
+fn key_name(word: &str) -> bool {
+    strong_key(word) || WORD_KEYS.contains(&word.to_ascii_lowercase().as_str())
 }
 fn combo(word: &str) -> bool {
     if word.chars().next().is_some_and(modifier_symbol) {
@@ -249,6 +262,11 @@ fn path(word: &str) -> bool {
             || (word.starts_with('/') && word[1..].contains('/'))
             || (word.as_bytes().get(1) == Some(&b':') && word.as_bytes().get(2) == Some(&b'\\'))
             || word.starts_with("\\\\"))
+}
+
+fn next_is_key(rest: &str) -> bool {
+    let word: String = rest.trim_start().chars().take_while(char::is_ascii_alphabetic).collect();
+    matches!(word.to_ascii_lowercase().as_str(), "key" | "keys")
 }
 
 /// Text with the spans the model must not touch replaced by `⟦n⟧`.
@@ -288,9 +306,8 @@ fn protect(text: &str, source: Source) -> Protected {
                 || function_key(core)
                 || (key_name(core)
                     && (source == Source::Ja
-                        || pressed
-                        || sentence
-                        || rest.trim_start().to_ascii_lowercase().starts_with("key")
+                        || (strong_key(core) && (pressed || sentence))
+                        || next_is_key(rest)
                         || core.chars().all(|c| c.is_ascii_uppercase()) && core.len() > 2)));
         out.text.push_str(&chunk[..lead]);
         if protect {
@@ -300,7 +317,7 @@ fn protect(text: &str, source: Source) -> Protected {
         } else {
             out.text.push_str(core);
             pressed = PRESS.contains(&lower.as_str())
-                && (pressed || !matches!(lower.as_str(), "or" | "and" | "then" | "/" | "+"));
+                && (pressed || !matches!(lower.as_str(), "or" | "and" | "then" | "/" | "+" | "down"));
         }
         out.text.push_str(tail);
         if tail.ends_with(['.', '!', '?']) {
@@ -651,6 +668,7 @@ mod tests {
                 "|Close"
             ]
         );
+        assert_eq!(texts("Open\nSave\nClose", Source::En), ["|Open", "|Save", "|Close"]);
         assert_eq!(
             texts("The selection is copied to the clip-\nboard when you press Enter.", Source::En),
             ["|The selection is copied to the clipboard when you press Enter."]
@@ -673,6 +691,7 @@ mod tests {
         );
         assert_eq!(texts("・保存する\n・閉じる", Source::Ja), ["・|保存する", "・|閉じる"]);
         assert_eq!(texts("-v show the version", Source::En), ["|-v show the version"]);
+        assert_eq!(texts("1、保存する\n２．閉じる\n１．開く", Source::Ja), ["1、|保存する", "|２．閉じる", "|１．開く"]);
     }
 
     #[test]
@@ -687,6 +706,8 @@ mod tests {
         assert_eq!(p.text, "Enter your name, then press ⟦1⟧ or ⟦2⟧. Use the ⟦3⟧ key.");
         let p = protect("保存するには Enterキーを、取り消すには(Esc)を押します。", Source::Ja);
         assert_eq!(p.text, "保存するには ⟦1⟧キーを、取り消すには(⟦2⟧)を押します。");
+        let p = protect("Press Tab to move to the end, or press the Home key. Hold down Shift.", Source::En);
+        assert_eq!(p.text, "Press ⟦1⟧ to move to the end, or press the ⟦2⟧ key. Hold down ⟦3⟧.");
         let p = protect("Version 1.7.1 adds 3 files (F12).", Source::En);
         assert_eq!(p.text, "Version 1.7.1 adds 3 files (⟦1⟧).");
     }

@@ -114,7 +114,8 @@ fn git(dir: &Path, args: &[&str]) -> Result<()> {
 fn source(target: &str, offline: bool) -> Result<PathBuf> {
     let work = Path::new("target/translate-engine").join(target);
     let src = work.join("src");
-    let main = fs::canonicalize("translate/main.cpp")?;
+    // Not canonicalize: on Windows it returns \\?\ paths CMake and git reject.
+    let main = std::path::absolute("translate/main.cpp")?;
     let stamp = format!(
         "{COMMIT} {:x} {}\n",
         Sha256::digest(fs::read(PATCH)?),
@@ -148,7 +149,7 @@ fn source(target: &str, offline: bool) -> Result<PathBuf> {
         .args(["rev-parse", "HEAD"])
         .output()?;
     ensure!(String::from_utf8_lossy(&cpuinfo.stdout).trim() == RUY_CPUINFO, "unexpected cpuinfo commit");
-    let patch = fs::canonicalize(PATCH)?;
+    let patch = std::path::absolute(PATCH)?;
     git(&src, &["apply", "--unsafe-paths", &patch.to_string_lossy()])?;
     // Build kiri-translate as one more bergamot app.
     let app = src.join("inference/src/app/CMakeLists.txt");
@@ -216,29 +217,40 @@ fn flags(target: &str) -> Result<Vec<String>> {
     Ok(f)
 }
 
+/// Outside a developer prompt, run cmake inside the newest Visual Studio's.
+#[cfg(windows)]
+fn developer_cmake(args: &[String]) -> Result<Option<Command>> {
+    use std::os::windows::process::CommandExt;
+    if Command::new("where").arg("cl.exe").output()?.status.success() {
+        return Ok(None);
+    }
+    let vswhere = Path::new(&std::env::var("ProgramFiles(x86)")?)
+        .join("Microsoft Visual Studio/Installer/vswhere.exe");
+    let found = Command::new(vswhere)
+        .args(["-latest", "-products", "*", "-property", "installationPath"])
+        .output()
+        .context("Visual Studio Build Tools are required")?;
+    let vs = String::from_utf8_lossy(&found.stdout).trim().to_owned();
+    ensure!(!vs.is_empty(), "Visual Studio Build Tools are required");
+    let line = args.iter().map(|a| format!("\"{a}\"")).collect::<Vec<_>>().join(" ");
+    let mut c = Command::new("cmd");
+    // cmd.exe does not understand the \" escapes Command::arg would add.
+    c.raw_arg(format!(
+        "/S /C \"call \"{vs}\\VC\\Auxiliary\\Build\\vcvars64.bat\" >nul && cmake {line}\""
+    ));
+    Ok(Some(c))
+}
+
 fn cmake(args: &[String]) -> Result<()> {
-    let developer_prompt = !cfg!(windows) || Command::new("where").arg("cl.exe").output()?.status.success();
-    let mut command = if !developer_prompt {
-        // Not in a developer prompt: enter the newest Visual Studio's.
-        let vswhere = Path::new(&std::env::var("ProgramFiles(x86)")?)
-            .join("Microsoft Visual Studio/Installer/vswhere.exe");
-        let found = Command::new(vswhere)
-            .args(["-latest", "-products", "*", "-property", "installationPath"])
-            .output()
-            .context("Visual Studio Build Tools are required")?;
-        let vs = String::from_utf8_lossy(&found.stdout).trim().to_owned();
-        ensure!(!vs.is_empty(), "Visual Studio Build Tools are required");
-        let line = args.iter().map(|a| format!("\"{a}\"")).collect::<Vec<_>>().join(" ");
-        let mut c = Command::new("cmd");
-        c.arg("/C").arg(format!(
-            "call \"{vs}\\VC\\Auxiliary\\Build\\vcvars64.bat\" >nul && cmake {line}"
-        ));
-        c
-    } else {
+    let plain = || {
         let mut c = Command::new("cmake");
         c.args(args);
         c
     };
+    #[cfg(windows)]
+    let mut command = developer_cmake(args)?.unwrap_or_else(plain);
+    #[cfg(not(windows))]
+    let mut command = plain();
     if cfg!(windows) {
         // Chinese Windows reads sources as GBK; Marian turns warnings into errors.
         command.env("CL", "/utf-8").env("_CL_", "/WX-");
