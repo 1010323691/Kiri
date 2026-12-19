@@ -1,0 +1,31 @@
+Local translation
+
+Kiri translates English and Japanese into Simplified Chinese on this device
+with kiri-translate, a small program built from Firefox's translation engine
+(Bergamot, Marian) and Firefox's published translation models. Nothing is
+sent over the network. The Mozilla Public License 2.0 covering the engine is
+in translate-LICENSE alongside this notice. The source code of the engine is
+available at the commit below; Kiri's build changes are in
+translate/patches/ of the Kiri source.
+
+Mozilla Translations (inference)
+  https://github.com/mozilla/translations/tree/69c16b73f5e907466799d79e14b8df2241479c41/inference
+  Mozilla Public License 2.0
+Marian (browsermt fork, included in the above)    MIT License
+SentencePiece (browsermt fork)                    Apache License 2.0
+  https://github.com/browsermt/sentencepiece
+intgemm                                           MIT License
+  https://github.com/kpu/intgemm
+ruy and cpuinfo                                   Apache License 2.0 / BSD 2-Clause
+  https://github.com/google/ruy  https://github.com/pytorch/cpuinfo
+simd_utils                                        MIT License
+  https://github.com/browsermt/simd_utils
+ssplit-cpp                                        Apache License 2.0
+  https://github.com/browsermt/ssplit-cpp
+PCRE2 10.39                                       BSD License
+  https://github.com/PhilipHazel/pcre2
+
+Translation models (Mozilla, Mozilla Public License 2.0)
+  en-zh  llmaat_finetune10M_qe8_f2_ByQcSxGXQRqGi-UTxYE43g (base-memory)
+  ja-en  cjk_icu_base_U4VUAW3STh-bF0Sr-dX69g (base)
+  https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/db/models.json

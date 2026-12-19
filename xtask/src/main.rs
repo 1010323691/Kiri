@@ -2,6 +2,7 @@ mod bundle;
 mod package;
 mod prepare;
 mod trace;
+mod translate;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -177,6 +178,10 @@ fn main() -> Result<()> {
             let target = args.next().context("prepare TARGET [--offline]")?;
             prepare::run(&target, args.any(|a| a == "--offline"))?;
         }
+        Some("translate") => {
+            let target = args.next().context("translate TARGET [--offline]")?;
+            translate::run(&target, args.any(|a| a == "--offline"))?;
+        }
         Some("test") => {
             ensure!(
                 Command::new("cargo")
@@ -233,7 +238,7 @@ fn main() -> Result<()> {
             println!("Numerical checks complete. Inspect the presentation traces before sign-off.");
         }
         _ => bail!(
-            "cargo xtask prepare TARGET [--offline] | test | package [--offline] | mac-bundle | gate [directory] | release-gate [directory]"
+            "cargo xtask prepare TARGET [--offline] | translate TARGET [--offline] | test | package [--offline] | mac-bundle | gate [directory] | release-gate [directory]"
         ),
     }
     Ok(())

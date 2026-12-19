@@ -37,6 +37,8 @@ struct Keys {
 }
 pub static INDEX_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static INDEX: AtomicBool = AtomicBool::new(false);
+/// Local translation in the recognition window. On unless turned off.
+pub static TRANSLATE: AtomicBool = AtomicBool::new(true);
 thread_local! {static DIR:RefCell<PathBuf>=Default::default();static KEYS:RefCell<Option<Keys>>=const{RefCell::new(None)};}
 pub fn config(root: &Path) -> PathBuf {
     if kiri_core::core::library::AssetLibrary::default_root_url().as_deref() == Some(root) {
@@ -221,6 +223,10 @@ pub fn install(root: &Path, ui: &Overlay) -> Result<()> {
         doc["nativeIndex"].as_bool().unwrap_or(false),
         Ordering::Release,
     );
+    TRANSLATE.store(
+        doc["nativeTranslate"].as_bool().unwrap_or(true),
+        Ordering::Release,
+    );
     #[cfg(target_os = "macos")]
     if doc["nativeDock"] == true {
         library::mac::dock(true);
@@ -304,6 +310,7 @@ pub fn recording(enabled: bool) {
 }
 pub fn populate(ui: &Library) {
     ui.set_index_ocr(INDEX.load(Ordering::Acquire));
+    ui.set_translate_ocr(TRANSLATE.load(Ordering::Acquire));
     ui.set_dock(KEYS.with_borrow(|v| v.as_ref().is_some_and(|k| k.document["nativeDock"] == true)));
     ui.set_language_choice(locale::current());
     let [a, b, c, d, e, f] = KEYS
@@ -374,6 +381,7 @@ pub fn apply(ui: &Library) -> Result<()> {
             doc["bindings"][NAMES[i]] = serde_json::json!(key.map(HotKey::into_string));
         }
         doc["nativeIndex"] = ui.get_index_ocr().into();
+        doc["nativeTranslate"] = ui.get_translate_ocr().into();
         doc["nativeDock"] = ui.get_dock().into();
         doc["nativeAutoSave"] = save.into();
         doc["nativeLanguage"] = locale::code(ui.get_language_choice()).into();
@@ -389,6 +397,7 @@ pub fn apply(ui: &Library) -> Result<()> {
         k.bindings = new;
         k.document = doc;
         AUTO_SAVE.store(save, Ordering::Release);
+        TRANSLATE.store(ui.get_translate_ocr(), Ordering::Release);
         if INDEX.swap(ui.get_index_ocr(), Ordering::AcqRel) != ui.get_index_ocr() {
             INDEX_EPOCH.fetch_add(1, Ordering::AcqRel);
         }

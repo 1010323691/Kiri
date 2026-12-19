@@ -226,11 +226,15 @@ fn bind_report(
     ui.set_corrected(history.as_ref().is_some_and(|v| v.3));
     ui.set_can_reselect(overlay.is_some());
     let stop = std::rc::Rc::new(RefCell::new(None::<Arc<AtomicBool>>));
+    let translation = std::rc::Rc::new(Translation::default());
+    ui.set_can_translate(!report.qr && translation::enabled());
     let token = stop.clone();
+    let pending = translation.clone();
     ui.window().on_close_requested(move || {
         if let Some(flag) = token.take() {
             flag.store(true, Ordering::Release)
         }
+        pending.cancel();
         slint::CloseRequestResponse::HideWindow
     });
     #[cfg(target_os = "macos")]
@@ -291,6 +295,22 @@ fn bind_report(
                 let n = report.codes.len();
                 at.set((i + if key == "prev" { n - 1 } else { 1 }) % n);
                 report.present(&ui, at.get());
+            }
+            "translate" if !report.qr && !ui.get_pending() => translation.start(&ui, &text),
+            "stop-translate" => {
+                translation.cancel();
+                ui.set_translating(false);
+                ui.set_status("已取消翻译".into());
+            }
+            "close-translation" => {
+                translation.cancel();
+                ui.set_translating(false);
+                ui.set_translation("".into());
+            }
+            "copy-translation" if !ui.get_translation().is_empty() => {
+                let text = ui.get_translation().to_string();
+                let ok = desktop(|d| d.jobs.output.try_send(Output::Text(text)).is_ok());
+                ui.set_status(if ok { "已提交复制译文" } else { "剪贴板忙，请重试" }.into());
             }
             "copy" => {
                 let ok = desktop(|d| d.jobs.output.try_send(Output::Text(text)).is_ok());
@@ -559,6 +579,8 @@ fn reject_unsafe_ocr_destinations_before_confirmation() {
 }
 #[cfg(target_os = "macos")]
 pub(super) mod profiles;
+mod translation;
+use translation::Translation;
 pub(super) fn recognize(png: &[u8], cancel: &AtomicBool) -> Result<String> {
     let exe = std::env::current_exe()?;
     #[cfg(target_os = "macos")]

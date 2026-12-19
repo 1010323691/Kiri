@@ -10,6 +10,7 @@ pub mod qr;
 #[path = "../../native-capture/src/selection.rs"]
 pub mod selection;
 pub mod session;
+pub mod translate;
 
 pub fn recognize_local(
     models: &std::path::Path,
