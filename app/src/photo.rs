@@ -211,7 +211,7 @@ pub fn can_leave() -> bool {
     match state {
         Some((true, _)) => false,
         Some((_, true)) => {
-            rfd::MessageDialog::new()
+            crate::feedback::dialog()
                 .set_title("未保存的图片")
                 .set_description("放弃当前修改？")
                 .set_buttons(rfd::MessageButtons::YesNo)

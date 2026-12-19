@@ -125,8 +125,18 @@ fn thumbnail(path: &Path, video: bool) -> Result<image::RgbaImage> {
             )?)?
             .into_rgba8(),
         );
-        #[cfg(not(target_os = "macos"))]
-        bail!("无法读取缩略图")
+        #[cfg(windows)]
+        return Ok(
+            image::load_from_memory(&kiri_desktop::gif::video_first_frame(path, 512)?)?
+                .into_rgba8(),
+        );
+        #[cfg(target_os = "linux")]
+        return Ok(
+            image::load_from_memory(&kiri_desktop::linux_media::video_first_frame_png(
+                path, 512,
+            )?)?
+            .into_rgba8(),
+        );
     }
     let (w, h) = image::image_dimensions(path)?;
     ensure!(w as u64 * h as u64 <= 33554432, "缩略图尺寸超限");

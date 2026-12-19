@@ -15,6 +15,8 @@ component Stroke inherits Path {
 }
 
 export component Overlay inherits Window {
+    // macOS shows ⌘/⇧ glyphs; Windows and Linux fonts lack them.
+    in property<bool> mac;
     no-frame: true;
     always-on-top: true;
     background: #101214;
@@ -133,7 +135,9 @@ export component Overlay inherits Window {
             if (e.text == Key.DownArrow) { root.nudge(0,1); return accept; }
             if (e.text == Key.Escape) { root.action("cancel"); return accept; }
             if (e.text == Key.Return) { root.action("done"); return accept; }
-            if (e.modifiers.control && e.text == "z") { root.action(e.modifiers.shift ? "redo" : "undo"); return accept; }
+            // Shift turns the key text into "Z"; Ctrl+Y is the Windows redo.
+            if (e.modifiers.control && (e.text == "z" || e.text == "Z")) { root.action(e.modifiers.shift ? "redo" : "undo"); return accept; }
+            if (e.modifiers.control && !e.modifiers.shift && (e.text == "y" || e.text == "Y")) { root.action("redo"); return accept; }
             if (e.modifiers.control && e.text == "c") { root.action("color"); return accept; }
             if root.selected && !e.modifiers.control && !root.typing && !root.dimensions {
                 if e.text=="v" {root.pick("move");return accept;}
@@ -229,8 +233,8 @@ export component Overlay inherits Window {
 {k:"bubble",icon:@image-url("icons/tag.svg"),title:"标签 · B"},
 {k:"mosaic",icon:@image-url("icons/grid-3x3.svg"),title:"马赛克 · M"},
 {k:"watermark",icon:@image-url("icons/stamp.svg"),title:"水印 · W"},
-{k:"undo",icon:@image-url("icons/undo-2.svg"),title:"撤销 · ⌘Z"},
-{k:"redo",icon:@image-url("icons/redo-2.svg"),title:"重做 · ⇧⌘Z"},
+{k:"undo",icon:@image-url("icons/undo-2.svg"),title:root.mac?"撤销 · ⌘Z":"撤销 · Ctrl+Z"},
+{k:"redo",icon:@image-url("icons/redo-2.svg"),title:root.mac?"重做 · ⇧⌘Z":"重做 · Ctrl+Shift+Z"},
 {k:"ocr",icon:@image-url("icons/scan-text.svg"),title:"识别文字"},
 {k:"qr",icon:@image-url("icons/qr-code.svg"),title:"识别二维码"},
 {k:"scroll",icon:@image-url("icons/move-vertical.svg"),title:"滚动截图"},

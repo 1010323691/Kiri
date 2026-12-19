@@ -3,8 +3,13 @@ use kiri_core::core::{
     library::{AssetAvailability, replacement_file_proof},
     library_location::prepare_existing_location,
 };
+// Library actions named `mac-*` by the UI. Most of them (folders, links,
+// trash, paste, missing files) work on every platform; only the system calls
+// below differ.
+#[cfg(target_os = "macos")]
 use std::ffi::{CString, c_char};
 use std::process::Command;
+#[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn kiri_copy_file(path: *const c_char) -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
@@ -13,17 +18,63 @@ unsafe extern "C" {
     fn kiri_locale() -> *const c_char;
     fn kiri_record_supported() -> bool;
 }
+#[cfg(target_os = "macos")]
 pub fn dock(show: bool) {
     unsafe { kiri_dock(show) }
 }
+/// Put the file itself (not its pixels) on the clipboard, as Finder or
+/// Explorer would when copying it.
+fn copy_file(path: &Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let path = CString::new(path.as_os_str().as_encoded_bytes())?;
+        ensure!(unsafe { kiri_copy_file(path.as_ptr()) }, "复制文件失败");
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        arboard::Clipboard::new()?
+            .set()
+            .file_list(&[shell_path(path)])
+            .context("复制文件失败")
+    }
+}
+/// The path as the Windows shell accepts it. A relocated library has a
+/// canonical root, spelled `\\?\C:\…` or `\\?\UNC\server\…`, which Explorer
+/// and clipboard file drops do not understand.
+#[cfg(not(target_os = "macos"))]
+fn shell_path(path: &Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{rest}").into();
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return rest.into();
+        }
+    }
+    path.to_path_buf()
+}
+/// Video width, height and duration of a replacement file.
+fn probe_video(file: &Path) -> Result<(i64, i64, Option<f64>)> {
+    #[cfg(target_os = "macos")]
+    return kiri_desktop::macos_media::probe_media(file);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let media = kiri_desktop::media_import::prepare(file)?;
+        Ok((media.width, media.height, media.duration))
+    }
+}
 fn confirm(message: &str) -> bool {
-    rfd::MessageDialog::new()
+    crate::feedback::dialog()
         .set_title("Kiri Slint")
         .set_description(message)
         .set_buttons(rfd::MessageButtons::YesNo)
         .show()
         == rfd::MessageDialogResult::Yes
 }
+#[cfg(target_os = "macos")]
 fn open(path: &Path, reveal: bool) -> Result<()> {
     let mut cmd = Command::new("/usr/bin/open");
     if reveal {
@@ -32,11 +83,39 @@ fn open(path: &Path, reveal: bool) -> Result<()> {
     ensure!(cmd.arg(path).status()?.success(), "无法打开目标");
     Ok(())
 }
+#[cfg(windows)]
+fn open(path: &Path, reveal: bool) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    let shown = shell_path(path);
+    let mut cmd = Command::new("explorer.exe");
+    if reveal {
+        // `/select,` must reach Explorer unquoted, with the path quoted.
+        cmd.raw_arg(format!("/select,\"{}\"", shown.display()));
+    } else {
+        cmd.arg(&shown);
+    }
+    // Explorer exits with 1 even when it opened the target.
+    cmd.spawn().context("无法打开目标")?;
+    Ok(())
+}
+#[cfg(target_os = "linux")]
+fn open(path: &Path, reveal: bool) -> Result<()> {
+    let target = if reveal {
+        path.parent().unwrap_or(path)
+    } else {
+        path
+    };
+    Command::new("xdg-open")
+        .arg(target)
+        .spawn()
+        .context("无法打开目标")?;
+    Ok(())
+}
 fn restore(lib: &mut AssetLibrary, id: Uuid, file: &Path) -> Result<()> {
     let a = lib.asset_by_id(&id).context("找不到素材")?.clone();
     let proof = replacement_file_proof(file, &a)?;
     let (w, h, d) = if a.kind == CaptureKind::Video {
-        kiri_desktop::macos_media::probe_media(file)?
+        probe_video(file)?
     } else {
         let fmt = image::ImageReader::open(file)?
             .with_guessed_format()?
@@ -62,6 +141,7 @@ fn restore(lib: &mut AssetLibrary, id: Uuid, file: &Path) -> Result<()> {
     lib.restore_missing_asset(&id, file, &proof)?;
     Ok(())
 }
+#[cfg(target_os = "macos")]
 pub fn capabilities() -> String {
     let language = unsafe { std::ffi::CStr::from_ptr(kiri_locale()) }.to_string_lossy();
     format!(
@@ -70,6 +150,15 @@ pub fn capabilities() -> String {
         language,
         unsafe { CGPreflightScreenCaptureAccess() },
         unsafe { kiri_record_supported() }
+    )
+}
+#[cfg(not(target_os = "macos"))]
+pub fn capabilities() -> String {
+    format!(
+        "Kiri Slint 1.7.1 · {} {} · {} · 非便携版",
+        if cfg!(windows) { "Windows" } else { "Linux" },
+        std::env::consts::ARCH,
+        locale::code(locale::current()),
     )
 }
 pub fn action(ui: &Library, key: &str) -> Result<()> {
@@ -90,6 +179,7 @@ pub fn action(ui: &Library, key: &str) -> Result<()> {
             return Ok(());
         }
         "authorize" => {
+            #[cfg(target_os = "macos")]
             if !unsafe { CGRequestScreenCaptureAccess() } {
                 webbrowser::open(
                     "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
@@ -99,25 +189,48 @@ pub fn action(ui: &Library, key: &str) -> Result<()> {
             return Ok(());
         }
         "support" => {
-            use kiri_desktop::support_info::{DisplayInfo, report};
-            let displays = ui.window().with_winit_window(|w| {
-                w.available_monitors()
-                    .map(|m| DisplayInfo {
-                        width: m.size().width,
-                        height: m.size().height,
-                        scale: m.scale_factor(),
-                    })
-                    .collect::<Vec<_>>()
-            });
-            let text = format!(
-                "{}\n{}",
-                capabilities(),
-                report(
-                    "1.7.1",
-                    locale::code(locale::current()),
-                    displays.as_deref()
+            #[cfg(target_os = "macos")]
+            let text = {
+                use kiri_desktop::support_info::{DisplayInfo, report};
+                let displays = ui.window().with_winit_window(|w| {
+                    w.available_monitors()
+                        .map(|m| DisplayInfo {
+                            width: m.size().width,
+                            height: m.size().height,
+                            scale: m.scale_factor(),
+                        })
+                        .collect::<Vec<_>>()
+                });
+                format!(
+                    "{}\n{}",
+                    capabilities(),
+                    report(
+                        "1.7.1",
+                        locale::code(locale::current()),
+                        displays.as_deref()
+                    )
                 )
-            );
+            };
+            #[cfg(not(target_os = "macos"))]
+            let text = {
+                let displays = ui
+                    .window()
+                    .with_winit_window(|w| {
+                        w.available_monitors()
+                            .map(|m| {
+                                format!(
+                                    "{}×{} @{:.0}%",
+                                    m.size().width,
+                                    m.size().height,
+                                    m.scale_factor() * 100.
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                format!("{}\n显示器: {displays}", capabilities())
+            };
             ui.set_info(text.clone().into());
             desktop(|d| d.jobs.output.try_send(Output::Text(text)))
                 .map_err(|_| anyhow::anyhow!("剪贴板忙"))?;
@@ -135,7 +248,7 @@ pub fn action(ui: &Library, key: &str) -> Result<()> {
         "jobs" => {
             let summary = session::status();
             ui.set_info(summary.clone().into());
-            rfd::MessageDialog::new()
+            crate::feedback::dialog()
                 .set_title("Kiri Slint · 录制任务")
                 .set_description(summary)
                 .show();
@@ -281,15 +394,7 @@ pub fn action(ui: &Library, key: &str) -> Result<()> {
                                     let asset = lib.asset_by_id(&id).context("素材不存在")?;
                                     let path = lib.readable_asset_url(asset)?;
                                     match op.as_str() {
-                                        "file" => {
-                                            let path =
-                                                CString::new(path.as_os_str().as_encoded_bytes())?;
-                                            ensure!(
-                                                unsafe { kiri_copy_file(path.as_ptr()) },
-                                                "复制文件失败"
-                                            );
-                                            return Ok(());
-                                        }
+                                        "file" => return copy_file(&path),
                                         "reveal" | "open" => return open(&path, op == "reveal"),
                                         "qr" => {
                                             return recognition::asset(asset, &path, true);
@@ -340,4 +445,18 @@ fn restore_checks_dimensions_and_missing_state() -> Result<()> {
     restore(&mut lib, asset.id, &src)?;
     assert_eq!(std::fs::read(path)?, std::fs::read(src)?);
     Ok(())
+}
+#[cfg(all(test, windows))]
+mod tests {
+    use super::shell_path;
+    use std::path::Path;
+    #[test]
+    fn shell_path_drops_verbatim_prefixes() {
+        assert_eq!(shell_path(Path::new(r"\\?\C:\Lib\a.png")), Path::new(r"C:\Lib\a.png"));
+        assert_eq!(
+            shell_path(Path::new(r"\\?\UNC\nas\share\a.png")),
+            Path::new(r"\\nas\share\a.png")
+        );
+        assert_eq!(shell_path(Path::new(r"C:\Lib\a.png")), Path::new(r"C:\Lib\a.png"));
+    }
 }

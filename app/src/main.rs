@@ -1071,6 +1071,7 @@ pub fn initialize(root: std::path::PathBuf) -> anyhow::Result<Overlay> {
         })
         .select()?;
     let ui = Overlay::new()?;
+    ui.set_mac(cfg!(target_os = "macos"));
     {
         ui.set_sessions(true);
         session::configure(settings::config(&root));

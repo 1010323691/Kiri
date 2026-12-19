@@ -190,7 +190,7 @@ pub(super) fn record(
         loop {
             let (mut capture, encoder) = begin(
                 &r,
-                opt,
+                opt.clone(),
                 tmp.path().join(format!("part-{}.mp4", parts.len())),
             )?;
             let mut since = Instant::now();
