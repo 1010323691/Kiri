@@ -83,7 +83,7 @@ fn marker(line: &str) -> usize {
     match chars.next() {
         Some((_, '•' | '・' | '·' | '◦' | '▪' | '‣' | '-' | '*' | '–' | '—')) => {
             match chars.next() {
-                Some((i, ' ' | '\u{3000}')) => lead + i + 1,
+                Some((i, c @ (' ' | '\u{3000}'))) => lead + i + c.len_utf8(),
                 Some((i, _)) if !t.starts_with(['-', '*']) => lead + i,
                 _ => 0,
             }
@@ -99,10 +99,9 @@ fn marker(line: &str) -> usize {
                     let after = n + d.len_utf8();
                     let rest = &t[after..];
                     let space = rest.len() - rest.trim_start().len();
-                    if digits == 0 && space == 0 {
+                    // "a)" needs a space after it; "1.5" is a number.
+                    if space == 0 && (digits == 0 || rest.starts_with(|c: char| c.is_ascii_digit())) {
                         0
-                    } else if digits > 0 && space == 0 && rest.starts_with(|c: char| c.is_ascii_digit()) {
-                        0 // 1.5, a number
                     } else {
                         lead + after + space
                     }
@@ -690,6 +689,7 @@ mod tests {
             ["•|Copy the text", "•|Paste it", "1.|First step", "2)|Second", "(a)|Third", "|1.5 GB free"]
         );
         assert_eq!(texts("・保存する\n・閉じる", Source::Ja), ["・|保存する", "・|閉じる"]);
+        assert_eq!(texts("・\u{3000}保存する\n•\u{3000}Open", Source::Ja), ["・|保存する", "•|Open"]);
         assert_eq!(texts("-v show the version", Source::En), ["|-v show the version"]);
         assert_eq!(texts("1、保存する\n２．閉じる\n１．開く", Source::Ja), ["1、|保存する", "|２．閉じる", "|１．開く"]);
     }
@@ -710,6 +710,24 @@ mod tests {
         assert_eq!(p.text, "Press ⟦1⟧ to move to the end, or press the ⟦2⟧ key. Hold down ⟦3⟧.");
         let p = protect("Version 1.7.1 adds 3 files (F12).", Source::En);
         assert_eq!(p.text, "Version 1.7.1 adds 3 files (⟦1⟧).");
+    }
+
+    /// No mix of markers, spaces and wide characters may panic.
+    #[test]
+    fn odd_lines_never_panic() {
+        let parts = ["・", "•", "-", "*", "1", "１", "(", "（", "a", ")", "）", "、", "．", ".", " ", "\u{3000}", "保", "Ｅ", "\n", "⟦", "⟧"];
+        for a in parts {
+            for b in parts {
+                for c in parts {
+                    let line = format!("{a}{b}{c}保存 Enter");
+                    for source in [Source::En, Source::Ja] {
+                        if let Ok(r) = Request::new(&line, source) {
+                            let _ = r.finish(&r.input());
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

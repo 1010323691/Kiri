@@ -76,13 +76,15 @@ pub fn run(target: &str, offline: bool) -> Result<PathBuf> {
     let out = Path::new("target/translate-runtime").join(target);
     for &(name, remote, digest) in MODELS {
         let dest = out.join("models/translate").join(name);
+        let hint = || format!("run `cargo xtask translate {target}` once with network access");
         prepare::install(&dest, Path::new(""), digest, offline, |path| {
             let gz = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
             prepare::download(&format!("{MODEL_BASE}{remote}"), gz.path())?;
             let mut reader = flate2::read::GzDecoder::new(fs::File::open(gz.path())?);
             std::io::copy(&mut reader, &mut fs::File::create(path)?)?;
             Ok(())
-        })?;
+        })
+        .with_context(hint)?;
     }
     let src = source(target, offline)?;
     let built = build(target, &src)?;
@@ -125,7 +127,10 @@ fn source(target: &str, offline: bool) -> Result<PathBuf> {
     if fs::read_to_string(&ready).ok().as_deref() == Some(stamp.as_str()) {
         return Ok(src);
     }
-    ensure!(!offline, "translation engine source is not cached; run once without --offline");
+    ensure!(
+        !offline,
+        "translation engine source is not cached; run `cargo xtask translate {target}` once with network access"
+    );
     let _ = fs::remove_file(&ready);
     if src.exists() {
         fs::remove_dir_all(&src)?; // only ever our own cache

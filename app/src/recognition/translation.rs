@@ -64,6 +64,7 @@ impl Translation {
         let current = self.generation.clone();
         let generation = current.load(Ordering::Acquire);
         ui.set_translating(true);
+        ui.set_translation("".into());
         ui.set_translation_caption(format!("译文   {pair}").into());
         ui.set_status("正在本机翻译…".into());
         let weak = ui.as_weak();
@@ -86,7 +87,10 @@ impl Translation {
                                     .into(),
                             );
                         }
-                        Err(e) => ui.set_status(format!("翻译失败：{e}").into()),
+                        Err(e) => {
+                            ui.set_translation("".into());
+                            ui.set_status(format!("翻译失败：{e}").into());
+                        }
                     }
                 });
             });

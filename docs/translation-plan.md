@@ -176,7 +176,7 @@ translate/
 
 - `xtask/src/translate.rs` 的 `MODELS` 列出 7 个文件（两个模型、两个 shortlist、en-zh 的源语言和目标语言词表、ja-en 的共享词表），每个都有固定 URL（取自 Mozilla 模型注册表 `models.json`）和解压后的 SHA-256，下载和 `--offline` 逻辑复用 `prepare.rs` 的 `install()`。安装后统一改名为 `model.bin`、`lex.bin`、`srcvocab.spm`、`trgvocab.spm`、`vocab.spm`。
 - `cargo xtask translate TARGET [--offline]`：准备模型、拉取并编译引擎，产物放在 `target/translate-runtime/TARGET/`。`--offline` 只用缓存。
-- `mac-bundle` 和 `package` 会自动调用它，并像 `kiri-ocr-engine` 一样复制、签名 `kiri-translate`；Windows 的 NSIS 卸载脚本同步删除这些文件。Linux 包暂不包含翻译。
+- `package` 会自动调用它（遵循 `--offline`）；`mac-bundle` 只用离线缓存，第一次需先联网运行一次 `cargo xtask translate TARGET`。两者都像 `kiri-ocr-engine` 一样复制、签名 `kiri-translate`；Windows 的 NSIS 卸载脚本同步删除这些文件。Linux 包暂不包含翻译。
 - 遵守 MPL-2.0：`translate/NOTICE.txt` 写明引擎、依赖和模型的来源提交与许可，与上游 `LICENSE` 一起分发为 `translate-NOTICE.txt` 和 `translate-LICENSE`。
 
 ## 平台适配
