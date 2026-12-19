@@ -8,7 +8,7 @@ mode="all"
 if [[ "${1:-}" == "--quick" ]]; then
   mode="${2:-frontend}"
 elif [[ "${1:-}" != "" ]]; then
-  echo "Usage: $0 [--quick frontend|rust|ci]" >&2
+  echo "Usage: $0 [--quick frontend|rust|native|ci]" >&2
   exit 2
 fi
 
@@ -39,6 +39,15 @@ run_rust() {
   cargo test --manifest-path src-tauri/Cargo.toml
 }
 
+run_native() {
+  echo "==> [native] cargo check (Slint workspace)"
+  cargo check --workspace --locked --all-targets
+  echo "==> [native] cargo test (Slint workspace)"
+  cargo test --workspace --locked
+  echo "==> [native] cargo test (capture helper)"
+  cargo test --locked --manifest-path native-capture/Cargo.toml
+}
+
 case "$mode" in
   frontend)
     run_frontend
@@ -49,15 +58,19 @@ case "$mode" in
   rust)
     run_rust
     ;;
+  native)
+    run_native
+    ;;
   all)
     run_frontend
     run_ci_scripts
     run_rust
+    run_native
     echo "==> [git] git diff --check"
     git diff --check
     ;;
   *)
-    echo "Unknown --quick target: $mode (expected: frontend, rust, ci)" >&2
+    echo "Unknown --quick target: $mode (expected: frontend, rust, native, ci)" >&2
     exit 2
     ;;
 esac
