@@ -117,7 +117,7 @@ pub fn action(ui: &impl Fields, profiles: &Option<Profiles>, key: &str) -> Resul
         }
         "profile-delete" => {
             let r = row.context("请选择配置")?;
-            if rfd::MessageDialog::new()
+            if crate::feedback::dialog()
                 .set_description(format!("删除配置 {} 和关联密钥？", r.name))
                 .set_buttons(rfd::MessageButtons::YesNo)
                 .show()

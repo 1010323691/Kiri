@@ -28,7 +28,6 @@ thread_local! {
     static DIR:RefCell<PathBuf>=Default::default();
 }
 static SAVING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-#[cfg(target_os = "macos")]
 static SAVE_DETAILS: std::sync::Mutex<std::collections::BTreeMap<uuid::Uuid, String>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 #[cfg(target_os = "macos")]
@@ -163,6 +162,7 @@ pub fn open(mut rect: PxRect, bounds: Target, scroll: bool) -> Result<()> {
         rect.h &= !1;
     }
     let panel = SessionPanel::new()?;
+    panel.set_opaque(feedback::OPAQUE);
     locale::init(panel.global::<Locale>());
     panel.set_click_supported(cfg!(target_os = "macos"));
     panel.set_scrolling(scroll);
@@ -294,6 +294,7 @@ pub fn open(mut rect: PxRect, bounds: Target, scroll: bool) -> Result<()> {
     let out = desktop(|d| d.jobs.output.clone());
     let dir = DIR.with_borrow(Clone::clone);
     panel.show()?;
+    feedback::round_corners(&panel);
     let weak = panel.as_weak();
     PANEL.replace(Some(panel.clone_strong()));
     let start = move |bounds: Target| {
@@ -578,7 +579,6 @@ fn import(
     store.finish_verified_import(lib, &mut p)?;
     Ok(())
 }
-#[cfg(target_os = "macos")]
 pub fn status() -> String {
     let active = SAVE_DETAILS
         .lock()

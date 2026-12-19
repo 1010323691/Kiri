@@ -337,19 +337,25 @@ pub fn populate(ui: &Library) {
         if key.is_empty() {
             return slint::SharedString::from("未设置");
         }
+        // Windows and Linux fonts have no ⌘/⇧ glyphs; spell the keys there.
+        let mac = cfg!(target_os = "macos");
         key.split('+')
-            .map(|part| match part.to_ascii_lowercase().as_str() {
-                "super" | "meta" | "command" => "⌘",
-                "shift" => "⇧",
-                "control" | "ctrl" => "⌃",
-                "alt" => "⌥",
+            .map(|part| match (part.to_ascii_lowercase().as_str(), mac) {
+                ("super" | "meta" | "command", true) => "⌘",
+                ("super" | "meta" | "command", false) => "Win",
+                ("shift", true) => "⇧",
+                ("shift", false) => "Shift",
+                ("control" | "ctrl", true) => "⌃",
+                ("control" | "ctrl", false) => "Ctrl",
+                ("alt", true) => "⌥",
+                ("alt", false) => "Alt",
                 _ => part
                     .strip_prefix("Key")
                     .or_else(|| part.strip_prefix("Digit"))
                     .unwrap_or(part),
             })
             .collect::<Vec<_>>()
-            .join(" ")
+            .join(if mac { " " } else { "+" })
             .into()
     });
     ui.set_pretty_keys(slint::ModelRc::new(slint::VecModel::from(labels.to_vec())));
@@ -524,7 +530,7 @@ pub fn listen(ui: &Library, key: PhysicalKey, mods: ModifiersState) -> Result<()
     if !(mods.is_empty() && matches!(code, KeyCode::Backspace | KeyCode::Delete)) {
         value.push_str(&format!("{code:?}"));
         if mods.is_empty()
-            && !rfd::MessageDialog::new()
+            && !crate::feedback::dialog()
                 .set_title("使用单键快捷键？")
                 .set_description("在其他应用中输入这个键也会触发 Kiri。")
                 .set_buttons(rfd::MessageButtons::YesNo)

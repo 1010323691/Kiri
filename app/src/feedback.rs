@@ -4,6 +4,102 @@ thread_local! {
     static TOAST:RefCell<Option<(ToastWindow,slint::Timer)>>=const{RefCell::new(None)};
 }
 
+/// Transparent wgpu windows render black on Windows, so popups there are
+/// opaque and take the system's rounded corners instead.
+pub(crate) const OPAQUE: bool = cfg!(windows);
+
+/// A message box that is sure to appear. On Windows a MessageBox shows itself
+/// only once its modal loop finds the queue idle, which Slint's redraw traffic
+/// can postpone forever: the box stays hidden while it blocks every window. A
+/// watcher thread shows any hidden dialog of the calling thread instead.
+pub(crate) fn dialog() -> rfd::MessageDialog {
+    #[cfg(windows)]
+    {
+        use windows::Win32::{
+            Foundation::{HWND, LPARAM},
+            System::Threading::GetCurrentThreadId,
+            UI::WindowsAndMessaging::*,
+        };
+        let thread = unsafe { GetCurrentThreadId() };
+        std::thread::spawn(move || {
+            unsafe extern "system" fn reveal(hwnd: HWND, found: LPARAM) -> windows::core::BOOL {
+                let mut class = [0u16; 16];
+                let n = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
+                let dialog = windows::core::w!("#32770");
+                if class[..n] == *unsafe { dialog.as_wide() }
+                    && !unsafe { IsWindowVisible(hwnd) }.as_bool()
+                {
+                    unsafe {
+                        let _ = ShowWindow(hwnd, SW_SHOW);
+                        let _ = SetForegroundWindow(hwnd);
+                        *(found.0 as *mut bool) = true;
+                    }
+                }
+                true.into()
+            }
+            for _ in 0..40 {
+                std::thread::sleep(Duration::from_millis(50));
+                let mut found = false;
+                unsafe {
+                    let _ = EnumThreadWindows(
+                        thread,
+                        Some(reveal),
+                        LPARAM(&raw mut found as isize),
+                    );
+                }
+                if found {
+                    break;
+                }
+            }
+        });
+    }
+    rfd::MessageDialog::new()
+}
+
+/// Run `f` once the native window behind a just-shown component exists:
+/// Slint creates it on a later event-loop turn, not inside `show()`.
+pub(crate) fn when_mapped<C: slint::ComponentHandle + 'static>(ui: &C, f: impl FnOnce(&C) + 'static) {
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(Duration::from_millis(30), move || {
+        if let Some(ui) = weak.upgrade() {
+            f(&ui);
+        }
+    });
+}
+
+/// Ask Windows 11 to round a shown borderless window. Earlier systems ignore it.
+pub(crate) fn round_corners<C: slint::ComponentHandle + 'static>(ui: &C) {
+    #[cfg(windows)]
+    when_mapped(ui, |ui| round_now(ui.window()));
+    #[cfg(not(windows))]
+    let _ = ui;
+}
+
+#[cfg(windows)]
+fn round_now(window: &slint::Window) {
+    window.with_winit_window(|w| {
+        use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows::Win32::{
+            Foundation::HWND,
+            Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute},
+        };
+        let Ok(handle) = w.window_handle() else {
+            return;
+        };
+        if let RawWindowHandle::Win32(win) = handle.as_raw() {
+            let preference = DWMWCP_ROUND;
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    HWND(win.hwnd.get() as _),
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&raw const preference).cast(),
+                    std::mem::size_of_val(&preference) as u32,
+                );
+            }
+        }
+    });
+}
+
 pub fn dismiss() {
     if let Some((ui, timer)) = TOAST.take() {
         timer.stop();
@@ -18,6 +114,7 @@ pub fn confirm(
     commit: impl FnOnce() + 'static,
 ) -> anyhow::Result<()> {
     let ui = ConfirmWindow::new()?;
+    ui.set_opaque(OPAQUE);
     locale::init(ui.global::<Locale>());
     ui.set_title_text(title.into());
     ui.set_message(message.into());
@@ -35,6 +132,7 @@ pub fn confirm(
         }
     });
     ui.show()?;
+    round_corners(&ui);
     Ok(())
 }
 
@@ -48,6 +146,7 @@ pub fn saved(
     }
     dismiss();
     let ui = ToastWindow::new()?;
+    ui.set_opaque(OPAQUE);
     locale::init(ui.global::<Locale>());
     ui.set_preview(slint::Image::from_rgba8(
         slint::SharedPixelBuffer::clone_from_slice(img.as_raw(), img.width(), img.height()),
@@ -118,16 +217,24 @@ pub fn saved(
     #[cfg(target_os = "macos")]
     anchor_saved(&ui);
     #[cfg(not(target_os = "macos"))]
-    ui.window().with_winit_window(|w| {
-        if let Some(m) = w.current_monitor() {
-            let p = m.position();
-            let size = m.size();
+    when_mapped(&ui, |ui| {
+        // Top right of the primary monitor. Move it through Slint: a winit move
+        // is overwritten by the position Slint keeps for the window.
+        let spot = ui.window().with_winit_window(|w| {
+            let m = w.primary_monitor().or_else(|| w.current_monitor())?;
+            let (p, size) = (m.position(), m.size());
             let pad = (16. * m.scale_factor()) as i32;
-            w.set_outer_position(slint::winit_030::winit::dpi::PhysicalPosition::new(
-                p.x + size.width as i32 - w.outer_size().width as i32 - pad,
+            let width = (360. * m.scale_factor()) as i32;
+            Some(slint::PhysicalPosition::new(
+                p.x + size.width as i32 - width - pad,
                 p.y + 3 * pad,
-            ));
+            ))
+        });
+        if let Some(Some(spot)) = spot {
+            ui.window().set_position(spot);
         }
+        #[cfg(windows)]
+        round_now(ui.window());
     });
     let timer = slint::Timer::default();
     let weak = ui.as_weak();

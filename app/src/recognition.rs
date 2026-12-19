@@ -330,7 +330,7 @@ fn bind_report(
                 let Some(url) = code.url.as_deref().and_then(qr::link) else {
                     return;
                 };
-                if rfd::MessageDialog::new()
+                if crate::feedback::dialog()
                     .set_title("用默认浏览器打开？")
                     .set_description(url.as_str())
                     .set_buttons(rfd::MessageButtons::YesNo)
@@ -365,7 +365,7 @@ fn bind_report(
                 let replace = key == "save";
                 let fresh = replace && !text.trim().is_empty() && ui.get_fresh().as_str() == text;
                 if (!replace || (fresh && corrected))
-                    && rfd::MessageDialog::new()
+                    && crate::feedback::dialog()
                         .set_description(if fresh {
                             "用这次识别的结果替换原文及已保存的修订？"
                         } else {
@@ -517,7 +517,7 @@ fn remote(
         report.height,
         report.png.len()
     );
-    if rfd::MessageDialog::new()
+    if crate::feedback::dialog()
         .set_title("允许发送本次选区？")
         .set_description(disclosure)
         .set_buttons(rfd::MessageButtons::YesNo)
@@ -626,7 +626,6 @@ fn local(ui: &Recognition, data: Arc<Report>, cancel: Arc<AtomicBool>) {
         });
     });
 }
-#[cfg(target_os = "macos")]
 pub fn asset(
     a: &kiri_core::core::asset::CaptureAsset,
     path: &std::path::Path,

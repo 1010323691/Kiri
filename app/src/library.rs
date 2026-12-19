@@ -12,7 +12,6 @@ use std::{
 };
 use uuid::Uuid;
 mod grid;
-#[cfg(target_os = "macos")]
 pub(crate) mod mac;
 mod rows;
 
@@ -68,7 +67,7 @@ pub fn error(text: String) {
     } else {
         RECOVERY.replace(Some(text.clone()));
         slint::Timer::single_shot(std::time::Duration::ZERO, move || {
-            rfd::MessageDialog::new()
+            crate::feedback::dialog()
                 .set_title("Kiri Slint")
                 .set_description(text)
                 .set_level(rfd::MessageLevel::Error)
@@ -104,9 +103,24 @@ pub fn open(overlay: &Overlay) {
     ui.set_mac(cfg!(target_os = "macos"));
     let weak = ui.as_weak();
     let shot = overlay.as_weak();
+    #[cfg(target_os = "macos")]
     let providers = RefCell::new(None);
     ui.on_action(move |key| {
         let ui = weak.unwrap();
+        // Remote OCR profiles keep their keys in the macOS keychain; the
+        // other platforms have no credential store wired up yet.
+        #[cfg(not(target_os = "macos"))]
+        if key.starts_with("profile") {
+            if key == "profiles-init" {
+                return;
+            }
+            let note = "当前平台暂不支持远程 OCR 配置";
+            ui.set_status(note.into());
+            ui.set_info(note.into());
+            ui.set_profile_open(false);
+            return;
+        }
+        #[cfg(target_os = "macos")]
         if key.starts_with("profile") {
             use recognition::profiles;
             ui.set_status("".into());
@@ -370,6 +384,7 @@ fn reload(ui: &Library) {
                     thumb: Default::default(),
                     uid: a.id.to_string().into(),
                     name: title(a).into(),
+                    ext: extension(a).into(),
                     detail: format!(
                         "{}   ·   {} × {}{}",
                         match a.kind {
@@ -407,9 +422,17 @@ fn reload(ui: &Library) {
         Ok(())
     });
 }
+fn extension(a: &CaptureAsset) -> String {
+    Path::new(&a.filename)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
+}
 fn describe(ui: &Library, a: &CaptureAsset) {
     ui.set_recognized(a.ocr_text.is_some() || a.qr_text.is_some());
     ui.set_title_text(title(a).into());
+    ui.set_faved(a.is_favorite);
+    ui.set_file_ext(extension(a).into());
     ui.set_note(
         a.ocr_text
             .clone()
@@ -581,7 +604,6 @@ fn startup(ui: &Library, change: Option<bool>) -> Result<()> {
     Ok(())
 }
 fn action(ui: &Library, key: &str) -> Result<()> {
-    #[cfg(target_os = "macos")]
     if key.starts_with("mac-") {
         return mac::action(ui, key);
     }
@@ -700,9 +722,21 @@ fn action(ui: &Library, key: &str) -> Result<()> {
         ui.set_uid("".into());
     }
     let destination = if key == "save-as" {
-        rfd::FileDialog::new()
-            .set_file_name(ui.get_title_text().as_str())
-            .save_file()
+        // Offer the asset's own type so the copy keeps a usable extension.
+        let ext = ui.get_file_ext().to_string();
+        let mut name = ui.get_title_text().to_string();
+        let mut dialog = rfd::FileDialog::new();
+        if !ext.is_empty() {
+            if !name.to_ascii_lowercase().ends_with(&format!(".{ext}")) {
+                name = format!("{name}.{ext}");
+            }
+            dialog = dialog.add_filter(ext.to_ascii_uppercase(), &[ext.as_str()]);
+        }
+        #[cfg(not(target_os = "macos"))]
+        if let Some(dir) = dirs::picture_dir() {
+            dialog = dialog.set_directory(dir);
+        }
+        dialog.set_file_name(name).save_file()
             .map(save_as::Target::selected)
             .transpose()?
     } else {
@@ -772,6 +806,11 @@ pub(super) fn asset_action(
                             .is_err()
                     }) {
                         error("剪贴板忙".into());
+                    } else if let Some(ui) = viewer()
+                        .filter(|v| v.window().is_visible())
+                        .or_else(current)
+                    {
+                        ui.set_info("已复制到剪贴板".into());
                     }
                 });
                 return Ok(());

@@ -60,7 +60,7 @@ pub fn can_leave() -> bool {
     if !EDITOR.with_borrow(|s| s.as_ref().is_some_and(|e| e.dirty)) {
         return true;
     }
-    rfd::MessageDialog::new()
+    crate::feedback::dialog()
         .set_title("未保存的剪辑")
         .set_description("放弃当前更改？")
         .set_buttons(rfd::MessageButtons::YesNo)
@@ -523,9 +523,15 @@ fn start_export(ui: &Library, job: QueuedExport) {
                         return;
                     }
                     last = Some((stage, pct));
+                    let label = match stage {
+                        "finalizing" => "正在写入 GIF",
+                        "encoding" => "正在编码 GIF",
+                        "decoding" => "正在读取视频",
+                        _ => "正在生成 GIF",
+                    };
                     let _ = weak.upgrade_in_event_loop(move |ui| {
                         if ui.get_busy() {
-                            ui.set_info(format!("GIF {stage} · {pct}%").into());
+                            ui.set_info(format!("{label} · {pct}%").into());
                         }
                     });
                 };
@@ -573,11 +579,23 @@ fn start_export(ui: &Library, job: QueuedExport) {
                         ui.set_info("已取消".into());
                         return;
                     }
+                    ui.set_info("正在存入素材库…".into());
+                    let done = ui.as_weak();
                     library::send(move |ctx| {
                         ctrl.begin_commit()?;
                         ctx.library_mut()?
                             .import_file(&file, kind, ext, w, h, d, None)?;
                         let _ = slint::invoke_from_event_loop(library::refresh);
+                        let _ = done.upgrade_in_event_loop(move |ui| {
+                            ui.set_info(
+                                if kind == CaptureKind::Gif {
+                                    "GIF 已存入素材库"
+                                } else {
+                                    "视频已存入素材库"
+                                }
+                                .into(),
+                            );
+                        });
                         Ok(())
                     });
                 }

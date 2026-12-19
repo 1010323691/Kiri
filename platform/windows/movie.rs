@@ -16,6 +16,9 @@ struct Player {
     pending: Option<f64>,
     rate: f32,
     failed: bool,
+    // MFPlay draws nothing until playback starts once; a Play and Pause after
+    // the item loads shows the first frame instead of a blank preview.
+    primed: bool,
 }
 impl Drop for Player {
     fn drop(&mut self) {
@@ -78,6 +81,7 @@ pub(super) fn attach(
             pending: None,
             rate: 0.,
             failed: false,
+            primed: false,
         }));
     }
     Ok(())
@@ -154,6 +158,13 @@ pub(super) unsafe fn kiri_video_time() -> f64 {
         unsafe {
             if p.player.GetMediaItem().is_err() {
                 return -1.;
+            }
+            if !p.primed {
+                p.primed = true;
+                if p.rate == 0. {
+                    let _ = p.player.Play();
+                    let _ = p.player.Pause();
+                }
             }
             if let Some(t) = p.pending.take() {
                 let value = PROPVARIANT::from((t * 10000000.) as i64);

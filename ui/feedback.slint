@@ -1,6 +1,8 @@
 import {Locale,Tool} from "library.slint";
 export component ConfirmWindow inherits Window {
-    no-frame:true; always-on-top:true; background:transparent;
+    // Windows cannot show transparent wgpu windows; there the window is opaque.
+    in property<bool> opaque;
+    no-frame:true; always-on-top:true; background:opaque?white:transparent;
     width:340px;height:164px;
     in property<string> message;
     in property<string> title-text;
@@ -26,7 +28,8 @@ export component ConfirmWindow inherits Window {
     }
 }
 export component ToastWindow inherits Window {
-    no-frame:true;always-on-top:true;background:transparent;
+    in property<bool> opaque;
+    no-frame:true;always-on-top:true;background:opaque?white:transparent;
     in property<bool> undo;
     in property<bool> pending;
     width:360px;height:undo?60px:124px;
