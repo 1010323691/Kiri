@@ -260,33 +260,50 @@ void kiri_reveal(void *rawView) {
     [CATransaction flush];
 }
 
-@interface KiriMenu : NSObject
+@interface KiriMenu : NSObject <NSMenuDelegate>
+@property(nonatomic, assign) unsigned (*visibleCommands)(void);
 @property(nonatomic, strong) NSStatusItem *item;
 @property(nonatomic, assign) void (*action)(int);
 @end
 @implementation KiriMenu
 - (void)invoke:(NSMenuItem *)sender { self.action((int)sender.tag); }
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    unsigned mask = self.visibleCommands();
+    for (NSMenuItem *entry in menu.itemArray) {
+        if (!entry.isSeparatorItem)
+            entry.hidden = !(mask & (1u << entry.tag));
+    }
+}
 @end
 
 static KiriMenu *owner;
 void kiri_menu_title(int index,const char *title) {
-    if (index<0 || index>=owner.item.menu.numberOfItems || !title) return;
+    if (!title) return;
     NSString *label=[NSString stringWithUTF8String:title];
-    if (label) [owner.item.menu itemAtIndex:index].title=label;
+    if (label) [owner.item.menu itemWithTag:index].title=label;
 }
-void kiri_tray(void (*callback)(int)) {
+void kiri_tray(void (*callback)(int), unsigned (*visibleCommands)(void)) {
     owner = [KiriMenu new];
     owner.action = callback;
+    owner.visibleCommands = visibleCommands;
     owner.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     NSStatusBarButton *button = owner.item.button;
     button.image = [NSImage imageWithSystemSymbolName:@"viewfinder" accessibilityDescription:@"Kiri Slint"];
     if (!button.image) button.title = @"K";
     button.toolTip = @"Kiri Slint";
     NSMenu *menu = [NSMenu new];
-    for (NSString *name in @[@"打开素材库", @"截图", @"暂停 / 继续", @"结束并保存", @"取消长图", @"退出 Kiri Slint", @"录屏", @"文字识别"]) {
-        NSMenuItem *entry = [[NSMenuItem alloc] initWithTitle:name action:@selector(invoke:) keyEquivalent:@""];
+    menu.delegate = owner;
+    // Tags are stable command IDs, not visual indices. Titles come from Rust.
+    for (NSNumber *command in @[@0, @(-1), @1, @6, @7, @2, @8, @3, @4, @(-1), @5]) {
+        if (command.intValue < 0) {
+            NSMenuItem *divider = NSMenuItem.separatorItem;
+            divider.tag = -1;
+            [menu addItem:divider];
+            continue;
+        }
+        NSMenuItem *entry = [[NSMenuItem alloc] initWithTitle:@"" action:@selector(invoke:) keyEquivalent:@""];
         entry.target = owner;
-        entry.tag = menu.numberOfItems;
+        entry.tag = command.intValue;
         [menu addItem:entry];
     }
     owner.item.menu = menu;
@@ -397,6 +414,14 @@ bool kiri_outline(void *view,uint32_t display,int w,int h,int x,int y,int width,
     }
     [regionOutline orderFrontRegardless];
     NSWindow *controls=((__bridge NSView *)view).window;
+    if (scroll) {
+        controls.level=regionOutline.level+1;
+        controls.hidesOnDeactivate=NO;
+        [controls orderFrontRegardless];
+#ifdef KIRI_PROBE
+        fprintf(stderr,"scroll levels controls=%ld mask=%ld\n",(long)controls.level,(long)regionOutline.level);
+#endif
+    }
     NSSize size=controls.frame.size;
     CGFloat left=NSMaxX(region)-size.width;
     CGFloat bottom=NSMinY(region)-size.height-10;

@@ -77,6 +77,104 @@ impl Report {
         }
     }
 }
+// Give the user a real, cancellable window before rendering, PNG encoding
+// or model startup. Never share the worker queue with QR or library indexing.
+pub fn start(
+    overlay: Option<slint::Weak<Overlay>>,
+    render_image: impl FnOnce() -> Result<image::RgbaImage> + Send + 'static,
+) -> Result<slint::Weak<Recognition>> {
+    prepare(overlay, move || {
+        let image = render_image()?;
+        Ok((
+            Report {
+                width: image.width(),
+                height: image.height(),
+                png: render::png(&image)?,
+                text: String::new(),
+                codes: vec![],
+                qr: false,
+            },
+            None,
+        ))
+    })
+}
+
+pub fn start_asset(id: uuid::Uuid, history: bool) -> Result<()> {
+    let queue = desktop(|d| d.jobs.output.clone());
+    prepare(None, move || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        queue
+            .try_send(Output::Library(Box::new(move |ctx| {
+                let opened = (|| -> Result<_> {
+                    let lib = ctx.library()?;
+                    let a = lib.asset_by_id(&id).context("素材不存在")?;
+                    ensure!(a.trashed_at.is_none(), "请先恢复素材");
+                    let file = std::fs::File::open(lib.readable_asset_url(a)?)?;
+                    Ok((a.clone(), file))
+                })();
+                let _ = tx.send(opened);
+                Ok(())
+            })))
+            .map_err(|_| anyhow::anyhow!("素材库忙，请稍后重试"))?;
+        let (a, file) = rx
+            .recv_timeout(std::time::Duration::from_secs(8))
+            .context("读取素材超时，请重试")??;
+        let qr = history && a.qr_text.is_some();
+        load_asset(&a, file, qr)
+    })?;
+    Ok(())
+}
+
+fn prepare(
+    overlay: Option<slint::Weak<Overlay>>,
+    load: impl FnOnce() -> Result<(Report, Option<History>)> + Send + 'static,
+) -> Result<slint::Weak<Recognition>> {
+    let ui = Recognition::new()?;
+    locale::init(ui.global::<Locale>());
+    ui.set_caption("识别文本".into());
+    ui.set_pending(true);
+    ui.set_running(true);
+    ui.set_status("正在准备识别区域…".into());
+    let weak = ui.as_weak();
+    ui.on_action(move |key| {
+        if key == "stop-ocr"
+            && let Some(ui) = weak.upgrade()
+        {
+            let _ = ui.hide();
+        }
+    });
+    ui.show()?;
+    if let Some(shot) = overlay.as_ref().and_then(|w| w.upgrade()) {
+        super::dismiss_overlay(&shot, false);
+    }
+    ui.window().with_winit_window(|w| w.focus_window());
+    let weak = ui.as_weak();
+    let spawn = std::thread::Builder::new()
+        .name("ocr-prepare".into())
+        .spawn(move || {
+            let result = load();
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if !ui.window().is_visible() {
+                    return;
+                }
+                ui.set_running(false);
+                match result {
+                    Ok((data, history)) => {
+                        ui.set_pending(false);
+                        let run = history.is_none() && !data.qr;
+                        bind_report(&ui, data, overlay, history, run)
+                    }
+                    Err(e) => ui.set_status(format!("准备失败：{e}").into()),
+                }
+            });
+        });
+    if spawn.is_err() {
+        ui.set_status("无法启动识别任务，请关闭后重试".into());
+        ui.set_running(false);
+    }
+    Ok(ui.as_weak())
+}
+
 pub fn show(report: Report, overlay: Option<slint::Weak<Overlay>>) -> Result<()> {
     present(report, overlay, None, false)
 }
@@ -89,6 +187,18 @@ fn present(
 ) -> Result<()> {
     let ui = Recognition::new()?;
     locale::init(ui.global::<Locale>());
+    bind_report(&ui, report, overlay, history, run);
+    ui.show()?;
+    ui.window().with_winit_window(|w| w.focus_window());
+    Ok(())
+}
+fn bind_report(
+    ui: &Recognition,
+    report: Report,
+    overlay: Option<slint::Weak<Overlay>>,
+    history: Option<History>,
+    run: bool,
+) {
     ui.set_history(history.is_some());
     ui.set_corrected(history.as_ref().is_some_and(|v| v.3));
     ui.set_can_reselect(overlay.is_some());
@@ -101,9 +211,9 @@ fn present(
         slint::CloseRequestResponse::HideWindow
     });
     #[cfg(target_os = "macos")]
-    let profiles = profiles::bind(&ui, !report.qr)?;
+    let profiles = std::cell::OnceCell::new();
     let report = Arc::new(report);
-    report.present(&ui, 0);
+    report.present(ui, 0);
     let at = Cell::new(0usize);
     let weak = ui.as_weak();
     ui.on_action(move |key| {
@@ -112,8 +222,19 @@ fn present(
         let text = ui.get_result().to_string();
         match key.as_str() {
             #[cfg(target_os = "macos")]
+            "load-profiles" if !report.qr => {
+                if profiles.get().is_none() {
+                    match profiles::bind(&ui, true) {
+                        Ok(state) => {
+                            let _ = profiles.set(state);
+                        }
+                        Err(e) => ui.set_status(e.to_string().into()),
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
             k if k.starts_with("profile-") => {
-                if let Err(e) = profiles::action(&ui, &profiles, k) {
+                if let Err(e) = profiles::action(&ui, profiles.get().unwrap_or(&None), k) {
                     ui.set_status(e.to_string().into());
                 }
             }
@@ -134,7 +255,7 @@ fn present(
                 let flag = Arc::new(AtomicBool::new(false));
                 stop.replace(Some(flag.clone()));
                 #[cfg(target_os = "macos")]
-                let credential = profiles::credential(&ui, &profiles);
+                let credential = profiles::credential(&ui, profiles.get().unwrap_or(&None));
                 #[cfg(not(target_os = "macos"))]
                 let credential = Ok(None);
                 if let Err(err) =
@@ -273,11 +394,9 @@ fn present(
             _ => {}
         }
     });
-    ui.show()?;
     if run {
         ui.invoke_action("local".into());
     }
-    Ok(())
 }
 #[test]
 fn history_keeps_only_chosen_code_and_searches_recognized_text() -> Result<()> {
@@ -448,18 +567,39 @@ fn local(ui: &Recognition, data: Arc<Report>, cancel: Arc<AtomicBool>) {
             {
                 ui.set_fresh(text.clone().into());
                 ui.set_result(text.into());
-                ui.set_status("本地识别完成，保存后生效".into());
+                ui.set_status(
+                    if ui.get_history() {
+                        "本地识别完成，保存后生效"
+                    } else {
+                        "本地识别完成，未自动保存"
+                    }
+                    .into(),
+                );
             } else {
                 ui.set_status("未识别到文字或模型不可用，保留原文".into());
             }
         });
     });
 }
+#[cfg(target_os = "macos")]
 pub fn asset(
     a: &kiri_core::core::asset::CaptureAsset,
     path: &std::path::Path,
     qr_mode: bool,
 ) -> Result<()> {
+    let (data, history) = load_asset(a, std::fs::File::open(path)?, qr_mode)?;
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Err(e) = present(data, None, history, false) {
+            library::error(e.to_string());
+        }
+    });
+    Ok(())
+}
+fn load_asset(
+    a: &kiri_core::core::asset::CaptureAsset,
+    file: std::fs::File,
+    qr_mode: bool,
+) -> Result<(Report, Option<History>)> {
     ensure!(a.trashed_at.is_none(), "请先恢复素材");
     let original = if qr_mode {
         a.qr_text.clone()
@@ -469,9 +609,19 @@ pub fn asset(
     let history = original
         .clone()
         .map(|s| (a.id, a.ocr_revision, s, a.ocr_original_text.is_some()));
-    let (w, h) = image::image_dimensions(path)?;
+    use std::io::{BufReader, Seek};
+    let mut reader = BufReader::new(file);
+    let (w, h) = image::ImageReader::new(&mut reader)
+        .with_guessed_format()?
+        .into_dimensions()?;
+    reader.rewind()?;
     ensure!(w as u64 * h as u64 <= 33554432, "图片尺寸超限");
-    let png = render::png(&image::open(path)?.into_rgba8())?;
+    let png = render::png(
+        &image::ImageReader::new(reader)
+            .with_guessed_format()?
+            .decode()?
+            .into_rgba8(),
+    )?;
     let mut data = Report {
         png,
         width: w,
@@ -488,13 +638,7 @@ pub fn asset(
         };
         ensure!(!data.codes.is_empty(), "未发现二维码");
     }
-    let run = history.is_none() && !qr_mode;
-    let _ = slint::invoke_from_event_loop(move || {
-        if let Err(e) = present(data, None, history, run) {
-            library::error(e.to_string());
-        }
-    });
-    Ok(())
+    Ok((data, history))
 }
 pub fn index(
     ctx: &kiri_core::core::library_location::LibraryContext,

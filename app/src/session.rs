@@ -70,6 +70,26 @@ impl Drop for Saving {
 pub fn configure(dir: PathBuf) {
     DIR.replace(dir.join("Recording Recovery"));
 }
+#[cfg(target_os = "macos")]
+pub extern "C" fn tray_commands() -> u32 {
+    // Read the latest state only when AppKit opens the status menu.
+    const FIXED: u32 = (1 << 0) | (1 << 5);
+    PANEL.with_borrow(|panel| {
+        let actions = match panel {
+            None => (1 << 1) | (1 << 6) | (1 << 7),
+            Some(u) if u.get_scrolling() => {
+                let finish = !u.get_busy() && u.get_valid();
+                (1 << 4) | ((finish as u32) << 3)
+            }
+            Some(u) if u.get_started() && !u.get_countdown() && !u.get_busy() => {
+                (1 << 3) | (1 << if u.get_paused() { 8 } else { 2 })
+            }
+            _ => 0,
+        };
+        FIXED | actions
+    })
+}
+
 pub fn active() -> bool {
     PANEL.with_borrow(Option::is_some)
 }
@@ -249,6 +269,12 @@ pub fn open(mut rect: PxRect, bounds: Target, scroll: bool) -> Result<()> {
             "pause" => Command::Pause,
             _ => return,
         };
+        #[cfg(target_os = "macos")]
+        if scroll && matches!(cmd, Command::Cancel) {
+            let _ = u.hide();
+            native::clear_outline();
+            settings::unbind_escape();
+        }
         u.set_busy(true);
         let _ = tx.send(cmd);
     });
@@ -268,79 +294,117 @@ pub fn open(mut rect: PxRect, bounds: Target, scroll: bool) -> Result<()> {
     let out = desktop(|d| d.jobs.output.clone());
     let dir = DIR.with_borrow(Clone::clone);
     panel.show()?;
+    let weak = panel.as_weak();
+    PANEL.replace(Some(panel.clone_strong()));
+    let start = move |bounds: Target| {
+        #[cfg(target_os = "macos")]
+        if scroll {
+            settings::bind_scroll_escape();
+        }
+        if !scroll {
+            settings::recording(true);
+        }
+        std::thread::spawn(move || {
+            let result = (|| -> Result<()> {
+                let opts = if scroll {
+                    None
+                } else {
+                    let Ok(Command::Start(opts)) = rx.recv() else {
+                        return Ok(());
+                    };
+                    if let Some(parent) = prefs.parent()
+                        && let Ok(mut temp) = tempfile::NamedTempFile::new_in(parent)
+                        && serde_json::to_writer(&mut temp, &opts).is_ok()
+                    {
+                        let _ = temp.persist(&prefs);
+                    }
+                    for i in (1..=3).rev() {
+                        let _ = weak.upgrade_in_event_loop(move |u| u.set_tick(i));
+                        if !matches!(
+                            rx.recv_timeout(Duration::from_secs(1)),
+                            Err(RecvTimeoutError::Timeout)
+                        ) {
+                            return Ok(());
+                        }
+                    }
+                    let _ = weak.upgrade_in_event_loop(|u| {
+                        u.set_countdown(false);
+                        #[cfg(target_os = "macos")]
+                        native::position(&u, false);
+                    });
+                    Some(opts)
+                };
+                let region = Region::new(bounds, rect, scroll)?;
+                if let Some(opts) = opts {
+                    if matches!(rx.try_recv(), Ok(Command::Cancel)) {
+                        return Ok(());
+                    }
+                    let job = record(&weak, region, opts.normalized(), &rx, dir)?;
+                    SAVING.fetch_add(1, Ordering::Relaxed);
+                    let guard = Saving;
+                    out.send(Output::Library(Box::new(move |ctx| {
+                        let _guard = guard;
+                        job(ctx)
+                    })))
+                    .map_err(|_| anyhow::anyhow!("录制已保留，请恢复入库"))?;
+                } else if let Some((img, pin)) = stitch(&weak, region, rect, &rx)? {
+                    let crop = PxRect::new(0, 0, img.width() as i32, img.height() as i32);
+                    out.send(Output::Copy(pin, Arc::new(img), crop, vec![], 1.))
+                        .map_err(|_| anyhow::anyhow!("剪贴板不可用"))?;
+                }
+                Ok(())
+            })();
+            let _ = weak.upgrade_in_event_loop(move |u| {
+                let _ = u.hide();
+                #[cfg(target_os = "macos")]
+                native::clear_outline();
+                #[cfg(target_os = "macos")]
+                if scroll {
+                    settings::unbind_escape();
+                }
+                PANEL.take();
+                if !scroll {
+                    settings::recording(false);
+                }
+                if let Err(e) = result {
+                    #[cfg(feature = "probe")]
+                    if std::env::args().any(|a| a == "--scroll-check") {
+                        eprintln!("scroll: {e:#}");
+                        return;
+                    }
+                    library::error(format!("{e:#}"));
+                }
+            });
+        });
+    };
+    #[cfg(target_os = "macos")]
+    if !panel.window().has_winit_window() {
+        // show() may queue native creation. Do not start capture before placement.
+        slint::spawn_local(async move {
+            let result = match panel.window().winit_window().await {
+                Ok(_) => native::place(&panel, &bounds, rect),
+                Err(e) => Err(anyhow::anyhow!("截图控制窗口创建失败: {e}")),
+            };
+            if let Err(e) = result {
+                PANEL.take();
+                let _ = panel.hide();
+                library::error(e.to_string());
+                return;
+            }
+            start(bounds);
+        })
+        .inspect_err(|_| {
+            PANEL.take();
+        })?;
+        return Ok(());
+    }
     if let Err(e) = native::place(&panel, &bounds, rect) {
+        PANEL.take();
         let _ = panel.hide();
         return Err(e);
     }
-    let weak = panel.as_weak();
-    PANEL.replace(Some(panel));
-    if !scroll {
-        settings::recording(true);
-    }
+    start(bounds);
 
-    std::thread::spawn(move || {
-        let result = (|| -> Result<()> {
-            let opts = if scroll {
-                None
-            } else {
-                let Ok(Command::Start(opts)) = rx.recv() else {
-                    return Ok(());
-                };
-                if let Some(parent) = prefs.parent()
-                    && let Ok(mut temp) = tempfile::NamedTempFile::new_in(parent)
-                    && serde_json::to_writer(&mut temp, &opts).is_ok()
-                {
-                    let _ = temp.persist(&prefs);
-                }
-                for i in (1..=3).rev() {
-                    let _ = weak.upgrade_in_event_loop(move |u| u.set_tick(i));
-                    if !matches!(
-                        rx.recv_timeout(Duration::from_secs(1)),
-                        Err(RecvTimeoutError::Timeout)
-                    ) {
-                        return Ok(());
-                    }
-                }
-                let _ = weak.upgrade_in_event_loop(|u| {
-                    u.set_countdown(false);
-                    #[cfg(target_os = "macos")]
-                    native::position(&u, false);
-                });
-                Some(opts)
-            };
-            let region = Region::new(bounds, rect, scroll)?;
-            if let Some(opts) = opts {
-                if matches!(rx.try_recv(), Ok(Command::Cancel)) {
-                    return Ok(());
-                }
-                let job = record(&weak, region, opts.normalized(), &rx, dir)?;
-                SAVING.fetch_add(1, Ordering::Relaxed);
-                let guard = Saving;
-                out.send(Output::Library(Box::new(move |ctx| {
-                    let _guard = guard;
-                    job(ctx)
-                })))
-                .map_err(|_| anyhow::anyhow!("录制已保留，请恢复入库"))?;
-            } else if let Some((img, pin)) = stitch(&weak, region, rect, &rx)? {
-                let crop = PxRect::new(0, 0, img.width() as i32, img.height() as i32);
-                out.send(Output::Copy(pin, Arc::new(img), crop, vec![], 1.))
-                    .map_err(|_| anyhow::anyhow!("剪贴板不可用"))?;
-            }
-            Ok(())
-        })();
-        let _ = weak.upgrade_in_event_loop(move |u| {
-            let _ = u.hide();
-            #[cfg(target_os = "macos")]
-            native::clear_outline();
-            PANEL.take();
-            if !scroll {
-                settings::recording(false);
-            }
-            if let Err(e) = result {
-                library::error(format!("{e:#}"));
-            }
-        });
-    });
     Ok(())
 }
 
@@ -351,15 +415,32 @@ fn stitch(
     rx: &Receiver<Command>,
 ) -> Result<Option<(image::RgbaImage, bool)>> {
     let (w, h) = (rect.w as u32, rect.h as u32);
-    let mut doc = ScrollDocument::new(w, h)?;
+    let doc = ScrollDocument::new(w, h)?;
+    #[cfg(target_os = "macos")]
+    let doc = doc.with_display_dither();
+    let mut doc = doc;
+    let mut dirty = false;
     let mut paused = false;
     let mut valid = false;
     let mut last = Instant::now() - Duration::from_secs(1);
     loop {
-        match rx.recv_timeout(Duration::from_millis(if paused { 500 } else { 75 })) {
-            Ok(Command::Cancel) | Err(RecvTimeoutError::Disconnected) => return Ok(None),
-            Ok(Command::Finish) if valid => return Ok(doc.image().map(|img| (img, false))),
-            Ok(Command::Pin) if valid => return Ok(doc.image().map(|img| (img, true))),
+        match rx.recv_timeout(Duration::from_millis(if paused { 500 } else { 30 })) {
+            Ok(Command::Cancel) | Err(RecvTimeoutError::Disconnected) => {
+                #[cfg(all(feature = "probe", target_os = "macos"))]
+                if std::env::args().any(|a| a == "--long-card") {
+                    let img = doc.into_image().context("missing scroll image")?;
+                    let png = render::png(&img)?;
+                    eprintln!(
+                        "scroll export {}x{} bytes={}",
+                        img.width(),
+                        img.height(),
+                        png.len()
+                    );
+                }
+                return Ok(None);
+            }
+            Ok(Command::Finish) if valid => return Ok(doc.into_image().map(|img| (img, false))),
+            Ok(Command::Pin) if valid => return Ok(doc.into_image().map(|img| (img, true))),
             Ok(Command::Pause) => {
                 paused = !paused;
                 update(
@@ -382,32 +463,51 @@ fn stitch(
             continue;
         };
         let change = doc.push(frame)?;
-        valid = !matches!(change, ScrollUpdate::Unmatched | ScrollUpdate::LimitReached)
-            && !doc.has_unresolved_patches();
+        let detached = change == ScrollUpdate::LimitReached
+            || (change == ScrollUpdate::Unmatched && !doc.stationary_rejection());
+        // A verified displacement is independent of changing pixels inside
+        // its overlap. Saving keeps the original rows, never rejected frames.
+        valid = doc.dimensions().1 > 0;
+        let dynamic = doc.has_visible_conflicts();
         let (_, height) = doc.dimensions();
-        let hint = if valid {
-            "缓慢滚动页面"
-        } else if change == ScrollUpdate::LimitReached {
-            "已达上限，请回滚"
+        let hint = if change == ScrollUpdate::LimitReached {
+            "已达上限，可保存已拼接部分"
+        } else if detached {
+            "请回滚衔接或保存已拼接部分"
+        } else if dynamic {
+            "局部变化，保留原画面"
         } else {
-            "拼接有缺口，请回滚"
+            "缓慢滚动页面"
         };
-        let preview = if last.elapsed() >= Duration::from_millis(300)
-            && !matches!(change, ScrollUpdate::Unchanged)
-        {
+        #[cfg(feature = "probe")]
+        eprintln!(
+            "scroll {change:?} height={height} valid={valid} dynamic={dynamic} detached={detached}"
+        );
+        dirty |= matches!(
+            change,
+            ScrollUpdate::Started
+                | ScrollUpdate::Extended { .. }
+                | ScrollUpdate::Reframed
+                | ScrollUpdate::Located
+        );
+        let preview = if dirty && last.elapsed() >= Duration::from_millis(150) {
+            dirty = false;
             last = Instant::now();
-            doc.preview_region(0, height.saturating_sub(1024), w, height.min(1024))
-                .map(|p| {
-                    image::DynamicImage::ImageRgba8(p)
-                        .thumbnail(552, 260)
-                        .into_rgba8()
-                })
+            let (start, rows) = doc.preview_rows();
+            #[cfg(feature = "probe")]
+            eprintln!("preview start={start} rows={rows} height={height}");
+            doc.preview_region(0, start, w, rows).map(|p| {
+                image::DynamicImage::ImageRgba8(p)
+                    .thumbnail(552, 260)
+                    .into_rgba8()
+            })
         } else {
             None
         };
         let _ = ui.upgrade_in_event_loop(move |u| {
             u.set_busy(false);
             u.set_valid(valid);
+            u.set_partial(detached && valid);
             u.set_status(format!("{w} × {height}   ·   {hint}").into());
             if let Some(p) = preview {
                 u.set_preview(slint::Image::from_rgba8(
@@ -595,4 +695,9 @@ mod tests {
         }
         Ok(())
     }
+}
+
+#[cfg(all(feature = "probe", target_os = "macos"))]
+pub fn scroll_ready() -> bool {
+    PANEL.with_borrow(|p| p.as_ref().is_some_and(|u| u.get_valid() && !u.get_busy()))
 }

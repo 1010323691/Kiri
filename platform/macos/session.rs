@@ -161,6 +161,41 @@ pub(super) fn record(
 // library, microphone, system audio or persistent media output.
 #[cfg(feature = "probe")]
 pub fn check_region() -> Result<()> {
+    if std::env::args().any(|a| a == "--scroll-check") {
+        let mut failures = 0;
+        for (x, y, w, h) in [
+            (1792, 984, 256, 192),
+            (1793, 985, 255, 191),
+            (1793, 984, 255, 192),
+            (1792, 985, 256, 191),
+            (1793, 985, 256, 192),
+        ] {
+            let r = Region(unsafe { kiri_region(0, 3840, 2160, x, y, w, h) });
+            ensure!(!r.0.is_null(), "4K region filter unavailable");
+            let mut doc = ScrollDocument::new(w as _, h as _)?;
+            for _ in 0..2 {
+                match r.frame(w as _, h as _) {
+                    Ok(Some(frame)) => {
+                        ensure!(
+                            frame
+                                .pixels()
+                                .all(|p| p[1] > 200 && p[0] < 100 && p[2] < 100),
+                            "green test card required"
+                        );
+                        doc.push(frame)?;
+                        ensure!(doc.dimensions() == (w as _, h as _), "wrong crop size");
+                    }
+                    _ => {
+                        failures += 1;
+                        break;
+                    }
+                }
+            }
+            eprintln!("scroll {w}x{h} failures={failures}");
+        }
+        ensure!(failures == 0, "scroll capture failed");
+        return Ok(());
+    }
     let r = Region(unsafe { kiri_region(0, 3840, 2160, 1792, 984, 256, 192) });
     ensure!(!r.0.is_null(), "4K region filter unavailable");
     let mut frame = image::RgbaImage::new(256, 192);

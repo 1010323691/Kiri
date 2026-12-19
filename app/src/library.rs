@@ -600,20 +600,7 @@ fn action(ui: &Library, key: &str) -> Result<()> {
             }
             return Ok(());
         }
-        "history" => {
-            let id = Uuid::parse_str(&ui.get_uid())?;
-            send(move |ctx| {
-                let a = ctx
-                    .library()?
-                    .asset_by_id(&id)
-                    .context("素材不存在")?
-                    .clone();
-                let path = ctx.library()?.readable_asset_url(&a)?;
-                recognition::asset(&a, &path, a.qr_text.is_some())?;
-                Ok(())
-            });
-            return Ok(());
-        }
+        "history" => return recognition::start_asset(Uuid::parse_str(&ui.get_uid())?, true),
         "photo" => {
             photo::open(Uuid::parse_str(&ui.get_uid())?);
             return Ok(());

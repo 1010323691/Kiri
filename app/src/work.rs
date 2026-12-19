@@ -6,6 +6,10 @@ use std::sync::{
     mpsc::{SyncSender, sync_channel},
 };
 
+fn whole_image(frame: &RgbaImage, rect: PxRect, marks: &[render::Mark]) -> bool {
+    marks.is_empty() && rect == PxRect::new(0, 0, frame.width() as _, frame.height() as _)
+}
+
 pub enum Frozen {
     #[cfg(target_os = "macos")]
     Metal(wgpu::Texture),
@@ -89,7 +93,6 @@ pub struct Scan {
     pub cancelled: Arc<std::sync::atomic::AtomicBool>,
     pub frame: Arc<RgbaImage>,
     pub rect: PxRect,
-    pub qr: bool,
     pub marks: Vec<Mark>,
     pub scale: f32,
 }
@@ -102,26 +105,13 @@ impl Scan {
             png,
             width: r.w as _,
             height: r.h as _,
-            qr: self.qr,
+            qr: true,
             text: String::new(),
             codes: vec![],
         };
-        if self.qr {
-            result.codes = kiri_core::qr::decode(&result.png)
-                .map_err(anyhow::Error::msg)?
-                .2;
-            return Ok(result);
-        }
-        #[cfg(target_os = "macos")]
-        let models = std::env::current_exe()?
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("Resources/models");
-        #[cfg(not(target_os = "macos"))]
-        let models = std::env::current_exe()?.with_file_name("models");
-        result.text = kiri_core::recognize_local(&models, &result.png, &self.cancelled)?;
+        result.codes = kiri_core::qr::decode(&result.png)
+            .map_err(anyhow::Error::msg)?
+            .2;
         Ok(result)
     }
 }
@@ -195,7 +185,11 @@ pub fn spawn(ui: slint::Weak<Overlay>, device: wgpu::Device, root: std::path::Pa
                     return task(context.as_mut().unwrap());
                 }
                 if let Output::Copy(true, frame, rect, marks, scale) = job {
-                    let data = render::Export::crop(&frame, rect, &marks, scale)?.rendered;
+                    let data = if whole_image(&frame, rect, &marks) {
+                        Arc::unwrap_or_clone(frame)
+                    } else {
+                        render::Export::crop(&frame, rect, &marks, scale)?.rendered
+                    };
                     slint::invoke_from_event_loop(move || {
                         if let Err(e) = pin::show(data) {
                             eprintln!("Pin failed: {e}");
@@ -215,11 +209,17 @@ pub fn spawn(ui: slint::Weak<Overlay>, device: wgpu::Device, root: std::path::Pa
                         bytes: std::borrow::Cow::Borrowed(data.as_raw()),
                     })?,
                     Output::Copy(_, frame, rect, marks, scale) => {
-                        let export = render::Export::crop(&frame, rect, &marks, scale)?;
+                        // An unmarked scroll document is already the final image. Avoid two full-size copies.
+                        let export = if whole_image(&frame, rect, &marks) {
+                            None
+                        } else {
+                            Some(render::Export::crop(&frame, rect, &marks, scale)?)
+                        };
+                        let pixels = export.as_ref().map_or(frame.as_ref(), |e| &e.rendered);
                         target.set_image(arboard::ImageData {
                             width: rect.w as _,
                             height: rect.h as _,
-                            bytes: std::borrow::Cow::Borrowed(export.rendered.as_raw()),
+                            bytes: std::borrow::Cow::Borrowed(pixels.as_raw()),
                         })?;
                         if settings::AUTO_SAVE.load(Ordering::Acquire) {
                             if context.is_none() {
@@ -227,11 +227,27 @@ pub fn spawn(ui: slint::Weak<Overlay>, device: wgpu::Device, root: std::path::Pa
                                     Some(LibraryContext::resident(root.clone(), config.clone())?);
                             }
                             let ctx = context.as_mut().unwrap();
-                            let asset = export.persist(ctx.library_mut()?)?;
+                            let asset = if let Some(e) = &export {
+                                e.persist(ctx.library_mut()?)?
+                            } else {
+                                ctx.library_mut()?.import_data(
+                                    &render::png(pixels)?,
+                                    kiri_core::core::asset::CaptureKind::Image,
+                                    "png",
+                                    rect.w as i64,
+                                    rect.h as i64,
+                                    None,
+                                    None,
+                                    None,
+                                )?
+                            };
                             let id = asset.id;
-                            let thumb = image::DynamicImage::ImageRgba8(export.rendered)
-                                .thumbnail(184, 184)
-                                .into_rgba8();
+                            let thumb = image::DynamicImage::ImageRgba8(match export {
+                                Some(e) => e.rendered,
+                                None => Arc::unwrap_or_clone(frame),
+                            })
+                            .thumbnail(184, 184)
+                            .into_rgba8();
                             let _ = slint::invoke_from_event_loop(move || {
                                 let _ =
                                     feedback::saved(id, thumb, format!("{} × {}", rect.w, rect.h));

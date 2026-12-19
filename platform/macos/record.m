@@ -20,6 +20,8 @@ API_AVAILABLE(macos(14.0))
 @property(nonatomic,strong) SCStreamConfiguration *config;
 @property CGDirectDisplayID display;
 @property int width,height;
+@property(nonatomic,strong) SCStreamConfiguration *scrollConfig;
+@property CGRect crop;
 @end
 @implementation KiriRegion
 @end
@@ -48,6 +50,18 @@ void *kiri_region(CGDirectDisplayID display,int w,int h,int x,int y,int width,in
                     cfg.width=width; cfg.height=height;
                     cfg.showsCursor=NO;
                     region.config=cfg;
+                    // Keep fractional Retina points out of the screenshot scaler.
+                    // Recording uses its own, unchanged configuration.
+                    int left=x&~1, top=y&~1;
+                    int right=MIN(w,(x+width+1)&~1), bottom=MIN(h,(y+height+1)&~1);
+                    SCStreamConfiguration *scroll=[SCStreamConfiguration new];
+                    scroll.width=right-left; scroll.height=bottom-top;
+                    scroll.sourceRect=CGRectMake(left*sx,top*sy,scroll.width*sx,scroll.height*sy);
+                    scroll.showsCursor=NO;
+                    scroll.pixelFormat=kCVPixelFormatType_32BGRA;
+                    scroll.colorSpaceName=kCGColorSpaceSRGB;
+                    region.scrollConfig=scroll;
+                    region.crop=CGRectMake(x-left,y-top,width,height);
                     break;
                 }
                 dispatch_semaphore_signal(done);
@@ -67,19 +81,32 @@ bool kiri_scroll_frame(void *handle,void *buffer,size_t length) {
             if (length!=w*h*4) return false;
             dispatch_semaphore_t done=dispatch_semaphore_create(0);
             __block id result=nil;
-            [SCScreenshotManager captureImageWithFilter:r.filter configuration:r.config completionHandler:^(CGImageRef frame,NSError *__unused error){
+            // Match native rows without a second, position-dependent Quartz conversion.
+            [SCScreenshotManager captureSampleBufferWithFilter:r.filter configuration:r.scrollConfig completionHandler:^(CMSampleBufferRef sample,NSError *__unused error){
+                CVPixelBufferRef frame=sample ? CMSampleBufferGetImageBuffer(sample) : NULL;
                 if (frame) result=(__bridge id)frame;
                 dispatch_semaphore_signal(done);
             }];
             if (!waitFor(done,3) || !result) return false;
-            CGImageRef frame=(__bridge CGImageRef)result;
-            if (CGImageGetWidth(frame)!=w || CGImageGetHeight(frame)!=h) return false;
-            CGColorSpaceRef rgb=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-            CGContextRef ctx=CGBitmapContextCreate(buffer,w,h,8,w*4,rgb,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
-            CGColorSpaceRelease(rgb);
-            if (!ctx) return false;
-            CGContextDrawImage(ctx,CGRectMake(0,0,w,h),frame);
-            CGContextRelease(ctx);
+            CVPixelBufferRef frame=(__bridge CVPixelBufferRef)result;
+            if (CVPixelBufferGetWidth(frame)!=r.scrollConfig.width ||
+                CVPixelBufferGetHeight(frame)!=r.scrollConfig.height ||
+                CVPixelBufferGetPixelFormatType(frame)!=kCVPixelFormatType_32BGRA ||
+                CVPixelBufferLockBaseAddress(frame,kCVPixelBufferLock_ReadOnly)!=kCVReturnSuccess) return false;
+            size_t stride=CVPixelBufferGetBytesPerRow(frame);
+            const uint8_t *base=CVPixelBufferGetBaseAddress(frame);
+            if (!base || stride<4*r.scrollConfig.width) {
+                CVPixelBufferUnlockBaseAddress(frame,kCVPixelBufferLock_ReadOnly);
+                return false;
+            }
+            for (size_t y=0;y<h;y++) {
+                const uint8_t *src=base+(y+(size_t)r.crop.origin.y)*stride+4*(size_t)r.crop.origin.x;
+                uint8_t *dst=(uint8_t *)buffer+y*w*4;
+                for(size_t x=0;x<w;x++,src+=4,dst+=4) {
+                    dst[0]=src[2]; dst[1]=src[1]; dst[2]=src[0]; dst[3]=src[3];
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(frame,kCVPixelBufferLock_ReadOnly);
             return true;
         }
         return false;
